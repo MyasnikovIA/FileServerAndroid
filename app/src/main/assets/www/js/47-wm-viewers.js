@@ -93,7 +93,6 @@ FAR.WM._installViewerNavButtons = function (win, item, side) {
 
     // ── Расширение файла (case-insensitive, точное совпадение) ──
     //
-    // Правила:
     //   "track.mp3"     → "mp3"
     //   "IMAGE.JPG"     → "jpg"
     //   ".gitignore"    → ""     (скрытый файл, точки в начале — без расширения)
@@ -102,13 +101,15 @@ FAR.WM._installViewerNavButtons = function (win, item, side) {
     function getExt(name) {
         const n = String(name || '');
         const dot = n.lastIndexOf('.');
-        if (dot <= 0) return '';              // нет точки или она в самом начале (скрытый файл)
+        if (dot <= 0) return '';              // нет точки или она в самом начале
         if (dot === n.length - 1) return '';  // завершающая точка — расширения нет
         return n.substring(dot + 1).toLowerCase();
     }
 
     const currentExt = getExt(item.name);
 
+    // Следующий/предыдущий файл ТОЛЬКО с тем же расширением.
+    // Папки и файлы с другим расширением пропускаются.
     const findFileIdx = function (fromIdx, dir) {
         let i = fromIdx + dir;
         while (i >= 0 && i < files.length) {
@@ -124,6 +125,53 @@ FAR.WM._installViewerNavButtons = function (win, item, side) {
     const prevIdx = findFileIdx(curIdx, -1);
     const nextIdx = findFileIdx(curIdx, +1);
 
+    // ── Запоминание/восстановление геометрии окна ──
+    //
+    // При переключении файла окно НЕ должно «схлопываться» в размер
+    // по умолчанию. Снимаем снимок окна ДО переоткрытия и
+    // возвращаем его ПОСЛЕ — независимо от того, какую версию
+    // _reopenAppInWindow имеет проект (новая сама восстанавливает
+    // геометрию, старая — нет; наш wrapper страхует в любом случае).
+    function saveWinGeometry() {
+        const el = win.el;
+        return {
+            className: el.className,
+            left:      el.style.left      || '',
+            top:       el.style.top       || '',
+            width:     el.style.width     || '',
+            height:    el.style.height    || '',
+            right:     el.style.right     || '',
+            bottom:    el.style.bottom    || '',
+            transform: el.style.transform || '',
+            x: win.x, y: win.y, w: win.w, h: win.h,
+            maximized: !!win.maximized,
+            minimized: !!win.minimized,
+            snap:      win.snap || null,
+            zIndex:    el.style.zIndex || ''
+        };
+    }
+
+    function restoreWinGeometry(g) {
+        if (!g || !win || !win.el) return;
+        const el = win.el;
+
+        el.className = g.className;
+
+        el.style.left      = g.left;
+        el.style.top       = g.top;
+        el.style.width     = g.width;
+        el.style.height    = g.height;
+        el.style.right     = g.right;
+        el.style.bottom    = g.bottom;
+        el.style.transform = g.transform;
+        if (g.zIndex) el.style.zIndex = g.zIndex;
+
+        win.x = g.x; win.y = g.y; win.w = g.w; win.h = g.h;
+        win.maximized = g.maximized;
+        win.minimized = g.minimized;
+        win.snap = g.snap;
+    }
+
     const createNavBtn = function (label, targetIdx, title) {
         const btn = document.createElement('button');
         btn.className = 'wm-title-btn wm-nav-btn';
@@ -134,21 +182,77 @@ FAR.WM._installViewerNavButtons = function (win, item, side) {
             const f = files[targetIdx];
             if (!f) return;
 
+            // Если окно было minimized — восстановим перед переключением
+            if (win.minimized && typeof FAR.WM.restoreWindow === 'function') {
+                try { FAR.WM.restoreWindow(win.id); } catch (err) {}
+            }
+
             FAR._viewerSide  = side;
             FAR._viewerIndex = targetIdx;
+
+            // Снимок геометрии ДО перехода
+            const geom = saveWinGeometry();
 
             try {
                 if (typeof FAR.WM._reopenAppInWindow === 'function') {
                     await FAR.WM._reopenAppInWindow(win, { file: f, side: side });
                 } else {
-                    FAR.WM.closeWindow(win.id, true);
-                    await FAR.openFile(f, side, targetIdx);
+                    // Fallback: если _reopenAppInWindow нет — открываем
+                    // в том же окне вручную через appDef.open, чтобы
+                    // не создавать новое окно с дефолтной геометрией.
+                    try {
+                        const oldDef = (FAR.WM.getApp && win.appId) ? FAR.WM.getApp(win.appId) : null;
+                        if (oldDef && typeof oldDef.onClose === 'function') {
+                            try { oldDef.onClose(win); } catch (err) {}
+                        }
+                    } catch (err) {}
+
+                    // Определяем приложение для нового файла
+                    let targetAppId = win.appId;
+                    if (typeof FAR.WM._detectAppForItem === 'function') {
+                        try {
+                            const det = await FAR.WM._detectAppForItem(f, side);
+                            if (det) targetAppId = det;
+                        } catch (err) {}
+                    }
+                    const newDef = (FAR.WM.getApp && targetAppId) ? FAR.WM.getApp(targetAppId) : null;
+                    if (newDef && typeof newDef.open === 'function') {
+                        win.bodyEl.innerHTML = '';
+                        win.appId = targetAppId;
+                        win.props = Object.assign({}, newDef.defaultProps || {}, { file: f, side: side });
+                        if (win.props && win.props.file) {
+                            const titleText = win.el.querySelector('.wm-title-text');
+                            if (titleText) titleText.textContent = (newDef.icon || '📄') + ' ' + f.name;
+                        }
+                        await newDef.open(win, win.props);
+                    } else {
+                        // Совсем последний fallback — старое поведение
+                        FAR.WM.closeWindow(win.id, true);
+                        await FAR.openFile(f, side, targetIdx);
+                    }
                 }
+
+                // Возвращаем геометрию — критично, если _reopenAppInWindow
+                // старая (не сохраняет размер/позицию).
+                restoreWinGeometry(geom);
+
+                // Убедимся, что окно остаётся активным/в фокусе
+                if (typeof FAR.WM.focusWindow === 'function' && FAR.WM.getWindow(win.id)) {
+                    try { FAR.WM.focusWindow(win.id); } catch (err) {}
+                }
+
                 if (typeof FAR._selectFileInPanel === 'function') {
                     FAR._selectFileInPanel(f, side);
                 }
+
+                // Сохраняем состояние окон (позиция/размер)
+                if (typeof FAR.WM._saveWindowStateDebounced === 'function') {
+                    try { FAR.WM._saveWindowStateDebounced(); } catch (err) {}
+                }
             } catch (err) {
                 console.error('[WM nav] openFile failed:', err);
+                // При ошибке — тоже восстанавливаем геометрию
+                restoreWinGeometry(geom);
             }
         });
         return btn;
