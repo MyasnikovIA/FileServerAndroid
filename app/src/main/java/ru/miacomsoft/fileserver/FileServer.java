@@ -14,7 +14,6 @@ import java.util.concurrent.ConcurrentHashMap;
 
 public class FileServer {
 
-
     private static volatile Config config;
     private static volatile TokenService tokens;
     private static volatile AuthService auth;
@@ -27,6 +26,7 @@ public class FileServer {
     private static volatile ServerCopyService serverCopy;
 
     static ServerCopyService serverCopy() { return serverCopy; }
+
     static void bind(FileServerAndroid inst, Path cfgPath) {
         configPath = cfgPath;
         config = inst.config();
@@ -125,8 +125,6 @@ public class FileServer {
      * Отправляет ошибку и явно закрывает соединение.
      * Критично для PUT/POST: если тело не было прочитано,
      * клиент получит reset при попытке дописать остаток.
-     * Заголовок "Connection: close" заставляет клиента закрыть
-     * соединение после чтения ответа, не пытаясь продолжить.
      */
     static void sendErrorAndClose(HttpExchange ex, int status, String message) {
         try {
@@ -151,8 +149,6 @@ public class FileServer {
     /**
      * Вычитывает тело запроса в "никуда", чтобы клиент не получил
      * RST-пакет, если сервер уже собирается отправить ошибку.
-     * Ограничено maxBytes — если тело больше, бросаем чтение
-     * и полагаемся на "Connection: close" в ответе.
      */
     static void drainRequestBody(HttpExchange ex, long maxBytes) {
         try (InputStream is = ex.getRequestBody()) {
@@ -185,6 +181,7 @@ public class FileServer {
             return s;
         }
     }
+
     static org.json.JSONArray androidApps() {
         return AndroidBridge.getInstalledApps();
     }

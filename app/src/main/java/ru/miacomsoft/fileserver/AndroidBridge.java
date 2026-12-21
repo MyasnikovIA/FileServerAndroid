@@ -434,15 +434,18 @@ public class AndroidBridge {
         int slash = norm.indexOf('/');
         if (slash > 0) {
             Config.Share sh = cfg.findShare(norm.substring(0, slash));
-            if (sh != null && sh.isFolder()) {
-                try { return sh.physicalPath().resolve(norm.substring(slash + 1)).normalize().toFile(); }
-                catch (Exception ignored) {}
+            // NEW: remote-share не имеет локального physicalPath — пропускаем
+            if (sh != null && !sh.isRemote() && sh.isFolder()) {
+                try {
+                    return sh.physicalPath().resolve(norm.substring(slash + 1)).normalize().toFile();
+                } catch (Exception ignored) {}
             }
         }
         Config.Share root = cfg.findRootShare();
-        if (root != null && root.isFolder()) {
-            try { return root.physicalPath().resolve(norm).normalize().toFile(); }
-            catch (Exception ignored) {}
+        if (root != null && !root.isRemote() && root.isFolder()) {
+            try {
+                return root.physicalPath().resolve(norm).normalize().toFile();
+            } catch (Exception ignored) {}
         }
         return null;
     }

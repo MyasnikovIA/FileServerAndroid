@@ -133,6 +133,10 @@ public class ApiHandler implements HttpHandler {
         }
     }
 
+    // ============================================================
+    // CHANGE PASSWORD / AUTOSTART
+    // ============================================================
+
     private void handleChangePassword(HttpExchange ex, String method, AuthService.Session s) throws Exception {
         if (!"POST".equals(method)) { FileServer.sendError(ex, 405, "Method not allowed"); return; }
         if (s.anonymous || s.user == null) { FileServer.sendError(ex, 403, "Only authenticated users can change password"); return; }
@@ -206,6 +210,10 @@ public class ApiHandler implements HttpHandler {
         }
         return false;
     }
+
+    // ============================================================
+    // LOGIN / LOGOUT / WHOAMI
+    // ============================================================
 
     private void handleLogin(HttpExchange ex, String method, Map<String, String> q)
             throws Exception {
@@ -339,13 +347,17 @@ public class ApiHandler implements HttpHandler {
         FileServer.sendJson(ex, 200, o.toString());
     }
 
+    // ============================================================
+    // INFO
+    // ============================================================
+
     private void handleInfo(HttpExchange ex, String method, AuthService.Session s)
             throws Exception {
         if (!"GET".equals(method)) { FileServer.sendError(ex, 405, "Method not allowed"); return; }
 
         JSONObject info = new JSONObject();
         info.put("type", "filesystem");
-        info.put("version", "1.6-android");
+        info.put("version", "1.7-android");
         info.put("anonymous", s.anonymous);
         info.put("username", s.username == null ? JSONObject.NULL : s.username);
         info.put("console", false);
@@ -372,11 +384,20 @@ public class ApiHandler implements HttpHandler {
             so.put("quotaMb", sh.quotaMb);
             so.put("usedBytes", FileServer.quota().getShareUsedBytes(sh));
             so.put("root", sh.isRoot());
+            if (sh.isRemote()) {
+                so.put("remote", true);
+                so.put("remoteUrl", sh.remoteUrl);
+                so.put("readonly", !sh.hasWrite());
+            }
             sharesArr.put(so);
         }
         info.put("shares", sharesArr);
         FileServer.sendJson(ex, 200, info.toString());
     }
+
+    // ============================================================
+    // LIST
+    // ============================================================
 
     private void handleList(HttpExchange ex, String method, Map<String, String> q,
                             AuthService.Session s) throws Exception {
@@ -394,6 +415,21 @@ public class ApiHandler implements HttpHandler {
                     FileServer.auth(), s, norm, "read");
             if (r.share.isFile()) {
                 entries = new JSONArray();
+            } else if (r.isRemote) {
+                // NEW: remote list
+                JSONObject data = RemoteShareService.list(r.share, r.relPath, recursive);
+                JSONArray remoteEntries = data.optJSONArray("entries");
+                entries = new JSONArray();
+                String prefix = r.share.isRoot() ? "" : (r.share.name + "/");
+                if (remoteEntries != null) {
+                    for (int i = 0; i < remoteEntries.length(); i++) {
+                        JSONObject eo = remoteEntries.getJSONObject(i);
+                        String ep = eo.optString("path", "");
+                        String stripped = stripRemoteSharePrefix(ep, r.share);
+                        eo.put("path", prefix + stripped);
+                        entries.put(eo);
+                    }
+                }
             } else {
                 Path root = r.share.physicalPath();
                 List<Map<String, Object>> list =
@@ -414,6 +450,20 @@ public class ApiHandler implements HttpHandler {
         FileServer.sendJson(ex, 200, resp.toString());
     }
 
+    /**
+     * Убирает физический префикс remote-share из пути, полученного
+     * с удалённого сервера. Позволяет клиенту видеть виртуальный путь.
+     */
+    private static String stripRemoteSharePrefix(String entryPath, Config.Share share) {
+        String phys = FileService.normalize(share.physical == null ? "" : share.physical);
+        String ep = FileService.normalize(entryPath == null ? "" : entryPath);
+        if (phys.isEmpty()) return ep;
+        if (ep.equals(phys)) return "";
+        String pref = phys + "/";
+        if (ep.startsWith(pref)) return ep.substring(pref.length());
+        return ep;
+    }
+
     private JSONArray listRoot(AuthService.Session s) throws Exception {
         JSONArray arr = new JSONArray();
         Set<String> explicitNames = new HashSet<>();
@@ -426,12 +476,29 @@ public class ApiHandler implements HttpHandler {
         Config.Share rootShare = FileServer.config().findRootShare();
         if (rootShare != null && FileServer.auth().canRead(s, rootShare)) {
             try {
-                Path root = rootShare.physicalPath();
-                List<Map<String, Object>> list = FileService.list(root, "", false);
-                for (Map<String, Object> e : list) {
-                    String entryName = String.valueOf(e.get("name"));
-                    if (explicitNames.contains(entryName)) continue;
-                    arr.put(new JSONObject(e));
+                if (rootShare.isRemote()) {
+                    // NEW: remote root share
+                    JSONObject data = RemoteShareService.list(rootShare, "", false);
+                    JSONArray remoteEntries = data.optJSONArray("entries");
+                    if (remoteEntries != null) {
+                        for (int i = 0; i < remoteEntries.length(); i++) {
+                            JSONObject eo = remoteEntries.getJSONObject(i);
+                            String ep = eo.optString("path", "");
+                            String stripped = stripRemoteSharePrefix(ep, rootShare);
+                            String entryName = eo.optString("name", "");
+                            if (explicitNames.contains(entryName)) continue;
+                            eo.put("path", stripped);
+                            arr.put(eo);
+                        }
+                    }
+                } else {
+                    Path root = rootShare.physicalPath();
+                    List<Map<String, Object>> list = FileService.list(root, "", false);
+                    for (Map<String, Object> e : list) {
+                        String entryName = String.valueOf(e.get("name"));
+                        if (explicitNames.contains(entryName)) continue;
+                        arr.put(new JSONObject(e));
+                    }
                 }
             } catch (IOException e) {
                 System.err.println("[listRoot] root share not available: " + e.getMessage());
@@ -455,12 +522,24 @@ public class ApiHandler implements HttpHandler {
         e.put("quotaMb", sh.quotaMb);
         e.put("usedBytes", FileServer.quota().getShareUsedBytes(sh));
         e.put("access", new JSONArray(sh.access));
+        if (sh.isRemote()) {
+            e.put("remote", true);
+        }
         if (sh.isFile()) {
             try {
-                e.put("size", Files.size(sh.physicalPath()));
-                String ct = Files.probeContentType(sh.physicalPath());
-                e.put("contentType", ct == null ? "application/octet-stream" : ct);
-                e.put("binary", true);
+                if (sh.isRemote()) {
+                    // NEW: remote file-share — размер берём с удалённого
+                    JSONObject rs = RemoteShareService.stat(sh, "");
+                    e.put("size", rs.optLong("size", 0));
+                    String ct = rs.optString("contentType", "");
+                    e.put("contentType", ct.isEmpty() ? "application/octet-stream" : ct);
+                    e.put("binary", true);
+                } else {
+                    e.put("size", Files.size(sh.physicalPath()));
+                    String ct = Files.probeContentType(sh.physicalPath());
+                    e.put("contentType", ct == null ? "application/octet-stream" : ct);
+                    e.put("binary", true);
+                }
             } catch (IOException io) {
                 e.put("size", 0L);
                 e.put("contentType", "application/octet-stream");
@@ -473,6 +552,10 @@ public class ApiHandler implements HttpHandler {
         }
         return e;
     }
+
+    // ============================================================
+    // STAT
+    // ============================================================
 
     private void handleStat(HttpExchange ex, String method, Map<String, String> q,
                             AuthService.Session s) throws Exception {
@@ -491,6 +574,8 @@ public class ApiHandler implements HttpHandler {
         }
         VirtualResolver.Resolved r = VirtualResolver.resolve(
                 FileServer.auth(), s, norm, "read");
+
+        // Виртуальный share-элемент (нет relPath, но есть имя share)
         if (r.relPath.isEmpty() && !r.share.isRoot()) {
             JSONObject e = new JSONObject();
             e.put("name", r.share.name);
@@ -501,12 +586,23 @@ public class ApiHandler implements HttpHandler {
             e.put("quotaMb", r.share.quotaMb);
             e.put("usedBytes", FileServer.quota().getShareUsedBytes(r.share));
             e.put("access", new JSONArray(r.share.access));
+            if (r.share.isRemote()) {
+                e.put("remote", true);
+            }
             if (r.share.isFile()) {
                 try {
-                    e.put("size", Files.size(r.physicalPath));
-                    String ct = Files.probeContentType(r.physicalPath);
-                    e.put("contentType", ct == null ? "application/octet-stream" : ct);
-                    e.put("binary", true);
+                    if (r.isRemote) {
+                        JSONObject rs = RemoteShareService.stat(r.share, "");
+                        e.put("size", rs.optLong("size", 0));
+                        String ct = rs.optString("contentType", "");
+                        e.put("contentType", ct.isEmpty() ? "application/octet-stream" : ct);
+                        e.put("binary", true);
+                    } else {
+                        e.put("size", Files.size(r.physicalPath));
+                        String ct = Files.probeContentType(r.physicalPath);
+                        e.put("contentType", ct == null ? "application/octet-stream" : ct);
+                        e.put("binary", true);
+                    }
                 } catch (IOException io) {
                     e.put("size", 0L);
                     e.put("contentType", "application/octet-stream");
@@ -520,12 +616,29 @@ public class ApiHandler implements HttpHandler {
             FileServer.sendJson(ex, 200, e.toString());
             return;
         }
+
+        // Remote stat
+        if (r.isRemote) {
+            JSONObject rs = RemoteShareService.stat(r.share, r.relPath);
+            String ep = rs.optString("path", "");
+            String stripped = stripRemoteSharePrefix(ep, r.share);
+            String prefix = r.share.isRoot() ? "" : (r.share.name + "/");
+            rs.put("path", prefix + stripped);
+            FileServer.sendJson(ex, 200, rs.toString());
+            return;
+        }
+
+        // Local stat
         Map<String, Object> stat = FileService.stat(r.share.physicalPath(), r.relPath);
         JSONObject eo = new JSONObject(stat);
         String prefix = r.share.isRoot() ? "" : (r.share.name + "/");
         eo.put("path", prefix + stat.get("path"));
         FileServer.sendJson(ex, 200, eo.toString());
     }
+
+    // ============================================================
+    // READ
+    // ============================================================
 
     private void handleRead(HttpExchange ex, String method, Map<String, String> q,
                             AuthService.Session s) throws Exception {
@@ -535,6 +648,13 @@ public class ApiHandler implements HttpHandler {
         if (norm.isEmpty()) { FileServer.sendError(ex, 400, "path is required"); return; }
         VirtualResolver.Resolved r = VirtualResolver.resolve(
                 FileServer.auth(), s, norm, "read");
+
+        // NEW: remote read
+        if (r.isRemote) {
+            RemoteShareService.serveToHttpExchange(ex, r.share, r.relPath);
+            return;
+        }
+
         if (r.share.isFile() && r.relPath.isEmpty()) {
             serveFile(ex, r.physicalPath);
             return;
@@ -606,6 +726,25 @@ public class ApiHandler implements HttpHandler {
             return;
         }
 
+        // NEW: remote write
+        if (r.isRemote) {
+            String ct = ex.getRequestHeaders().getFirst("Content-Type");
+            try {
+                long total = RemoteShareService.write(
+                        r.share, r.relPath,
+                        ex.getRequestBody(), contentLength, ct);
+                JSONObject ok = new JSONObject();
+                ok.put("ok", true);
+                ok.put("path", norm);
+                ok.put("size", total);
+                FileServer.sendJson(ex, 200, ok.toString());
+            } catch (QuotaService.QuotaExceededException qee) {
+                throw qee;
+            }
+            return;
+        }
+
+        // Local write
         long existingSize = 0;
         if (Files.isRegularFile(r.physicalPath)) {
             try { existingSize = Files.size(r.physicalPath); } catch (IOException ignored) {}
@@ -662,27 +801,14 @@ public class ApiHandler implements HttpHandler {
                 FileServer.quota().checkWriteQuota(r.share, s, finalDelta);
             }
 
-            // ============================================================
-            // ФИКС: ATOMIC_MOVE на NTFS через FUSE (Android) может бросить
-            // голый IOException ("Operation not permitted") — он НЕ является
-            // AtomicMoveNotSupportedException. Раньше это пролетало наверх
-            // как 500 I/O error, и файл не сохранялся.
-            //
-            // Теперь ловим ЛЮБОЙ IOException при попытке атомарного move
-            // и делаем fallback на обычный move с REPLACE_EXISTING.
-            // ============================================================
             try {
                 Files.move(tempFile, r.physicalPath,
                         StandardCopyOption.REPLACE_EXISTING,
                         StandardCopyOption.ATOMIC_MOVE);
             } catch (AtomicMoveNotSupportedException amnse) {
-                // ФС явно не поддерживает ATOMIC_MOVE — сразу fallback.
                 Files.move(tempFile, r.physicalPath,
                         StandardCopyOption.REPLACE_EXISTING);
             } catch (IOException ioe) {
-                // ATOMIC_MOVE может бросить голый IOException
-                // (Operation not permitted на NTFS/FUSE).
-                // Fallback на обычный move.
                 Files.move(tempFile, r.physicalPath,
                         StandardCopyOption.REPLACE_EXISTING);
             }
@@ -703,7 +829,7 @@ public class ApiHandler implements HttpHandler {
     }
 
     // ============================================================
-    // MKDIR — валидация сегментов до создания папки.
+    // MKDIR
     // ============================================================
 
     private void handleMkdir(HttpExchange ex, String method, Map<String, String> q,
@@ -734,13 +860,23 @@ public class ApiHandler implements HttpHandler {
             FileServer.sendErrorAndClose(ex, 400, "Cannot create inside file share");
             return;
         }
-        Files.createDirectories(r.physicalPath);
-        FileServer.quota().invalidate(r.share);
+
+        if (r.isRemote) {
+            RemoteShareService.mkdir(r.share, r.relPath);
+        } else {
+            Files.createDirectories(r.physicalPath);
+            FileServer.quota().invalidate(r.share);
+        }
+
         JSONObject ok = new JSONObject();
         ok.put("ok", true);
         ok.put("path", norm);
         FileServer.sendJson(ex, 200, ok.toString());
     }
+
+    // ============================================================
+    // DELETE
+    // ============================================================
 
     private void handleDelete(HttpExchange ex, String method, Map<String, String> q,
                               AuthService.Session s) throws Exception {
@@ -762,15 +898,25 @@ public class ApiHandler implements HttpHandler {
             FileServer.sendErrorAndClose(ex, 400, "Cannot delete share root");
             return;
         }
-        if (Files.exists(r.physicalPath)) {
-            FileService.delete(r.share.physicalPath(), r.relPath);
+
+        if (r.isRemote) {
+            RemoteShareService.delete(r.share, r.relPath);
+        } else {
+            if (Files.exists(r.physicalPath)) {
+                FileService.delete(r.share.physicalPath(), r.relPath);
+            }
+            FileServer.quota().invalidate(r.share);
         }
-        FileServer.quota().invalidate(r.share);
+
         JSONObject ok = new JSONObject();
         ok.put("ok", true);
         ok.put("path", norm);
         FileServer.sendJson(ex, 200, ok.toString());
     }
+
+    // ============================================================
+    // MOVE
+    // ============================================================
 
     private void handleMove(HttpExchange ex, String method, Map<String, String> q,
                             AuthService.Session s) throws Exception {
@@ -791,22 +937,49 @@ public class ApiHandler implements HttpHandler {
         VirtualResolver.Resolved rt = VirtualResolver.resolve(
                 FileServer.auth(), s, toV, "write");
 
-        if (!Files.exists(rf.physicalPath)) {
-            FileServer.sendErrorAndClose(ex, 404, "Source not found: " + fromV);
-            return;
-        }
-
-        if (rf.share != rt.share) {
-            long srcSize = FileService.sizeOf(rf.physicalPath);
-            FileServer.quota().checkWriteQuota(rt.share, s, srcSize);
-            copyAcrossShares(rf, rt);
-            FileService.delete(rf.share.physicalPath(), rf.relPath);
+        // Проверка существования source
+        if (rf.isRemote) {
+            try {
+                RemoteShareService.stat(rf.share, rf.relPath);
+            } catch (NoSuchFileException e) {
+                FileServer.sendErrorAndClose(ex, 404, "Source not found: " + fromV);
+                return;
+            }
         } else {
-            FileService.move(rf.share.physicalPath(), rf.relPath, rt.relPath);
+            if (!Files.exists(rf.physicalPath)) {
+                FileServer.sendErrorAndClose(ex, 404, "Source not found: " + fromV);
+                return;
+            }
         }
 
-        FileServer.quota().invalidate(rf.share);
-        FileServer.quota().invalidate(rt.share);
+        // Маршрутизация по типу копирования
+        if (rf.isRemote && rt.isRemote
+                && rf.share.remoteUrl.equals(rt.share.remoteUrl)) {
+            // Оба remote на одном сервере → move на удалённом
+            if (rf.share == rt.share) {
+                RemoteShareService.move(rf.share, rf.relPath, rt.relPath);
+            } else {
+                RemoteShareService.moveBetween(rf.share, rf.relPath,
+                        rt.share, rt.relPath);
+            }
+        } else if (!rf.isRemote && !rt.isRemote) {
+            // Оба local
+            if (rf.share != rt.share) {
+                long srcSize = FileService.sizeOf(rf.physicalPath);
+                FileServer.quota().checkWriteQuota(rt.share, s, srcSize);
+                copyAcrossShares(rf, rt);
+                FileService.delete(rf.share.physicalPath(), rf.relPath);
+            } else {
+                FileService.move(rf.share.physicalPath(), rf.relPath, rt.relPath);
+            }
+        } else {
+            // Mixed: любой из концов remote
+            copyRecursiveMixed(rf, rt);
+            deleteRecursiveMixed(rf);
+        }
+
+        if (!rf.isRemote) FileServer.quota().invalidate(rf.share);
+        if (!rt.isRemote && rt.share != rf.share) FileServer.quota().invalidate(rt.share);
 
         JSONObject ok = new JSONObject();
         ok.put("ok", true);
@@ -814,6 +987,10 @@ public class ApiHandler implements HttpHandler {
         ok.put("to", toV);
         FileServer.sendJson(ex, 200, ok.toString());
     }
+
+    // ============================================================
+    // COPY
+    // ============================================================
 
     private void handleCopy(HttpExchange ex, String method, Map<String, String> q,
                             AuthService.Session s) throws Exception {
@@ -834,21 +1011,56 @@ public class ApiHandler implements HttpHandler {
         VirtualResolver.Resolved rt = VirtualResolver.resolve(
                 FileServer.auth(), s, toV, "write");
 
-        if (!Files.exists(rf.physicalPath)) {
-            FileServer.sendErrorAndClose(ex, 404, "Source not found: " + fromV);
-            return;
-        }
-
-        long srcSize = FileService.sizeOf(rf.physicalPath);
-        FileServer.quota().checkWriteQuota(rt.share, s, srcSize);
-
-        if (rf.share != rt.share) {
-            copyAcrossShares(rf, rt);
+        if (rf.isRemote) {
+            try {
+                RemoteShareService.stat(rf.share, rf.relPath);
+            } catch (NoSuchFileException e) {
+                FileServer.sendErrorAndClose(ex, 404, "Source not found: " + fromV);
+                return;
+            }
         } else {
-            FileService.copy(rf.share.physicalPath(), rf.relPath, rt.relPath);
+            if (!Files.exists(rf.physicalPath)) {
+                FileServer.sendErrorAndClose(ex, 404, "Source not found: " + fromV);
+                return;
+            }
         }
 
-        FileServer.quota().invalidate(rt.share);
+        if (rf.isRemote && rt.isRemote
+                && rf.share.remoteUrl.equals(rt.share.remoteUrl)) {
+            // Оба remote на одном сервере
+            if (rf.share == rt.share) {
+                RemoteShareService.copy(rf.share, rf.relPath, rt.relPath);
+            } else {
+                RemoteShareService.copyBetween(rf.share, rf.relPath,
+                        rt.share, rt.relPath);
+            }
+        } else if (!rf.isRemote && !rt.isRemote) {
+            // Оба local
+            long srcSize = FileService.sizeOf(rf.physicalPath);
+            FileServer.quota().checkWriteQuota(rt.share, s, srcSize);
+            if (rf.share != rt.share) {
+                copyAcrossShares(rf, rt);
+            } else {
+                FileService.copy(rf.share.physicalPath(), rf.relPath, rt.relPath);
+            }
+        } else {
+            // Mixed: любой из концов remote
+            long srcSize = 0;
+            try {
+                if (rf.isRemote) {
+                    JSONObject st = RemoteShareService.stat(rf.share, rf.relPath);
+                    srcSize = st.optLong("size", 0);
+                } else {
+                    srcSize = FileService.sizeOf(rf.physicalPath);
+                }
+            } catch (IOException ignored) {}
+            if (srcSize > 0 && !rt.isRemote) {
+                FileServer.quota().checkWriteQuota(rt.share, s, srcSize);
+            }
+            copyRecursiveMixed(rf, rt);
+        }
+
+        if (!rt.isRemote) FileServer.quota().invalidate(rt.share);
 
         JSONObject ok = new JSONObject();
         ok.put("ok", true);
@@ -870,8 +1082,7 @@ public class ApiHandler implements HttpHandler {
                         Files.createDirectories(target);
                         copyDirRecursive(child, target);
                     } else {
-                        Files.copy(child, target,
-                                StandardCopyOption.REPLACE_EXISTING);
+                        Files.copy(child, target, StandardCopyOption.REPLACE_EXISTING);
                     }
                 }
             }
@@ -890,12 +1101,219 @@ public class ApiHandler implements HttpHandler {
                     Files.createDirectories(target);
                     copyDirRecursive(child, target);
                 } else {
-                    Files.copy(child, target,
-                            StandardCopyOption.REPLACE_EXISTING);
+                    Files.copy(child, target, StandardCopyOption.REPLACE_EXISTING);
                 }
             }
         }
     }
+
+    // ============================================================
+    // MIXED copy / delete (local ↔ remote, remote ↔ remote с разных серверов)
+    // ============================================================
+
+    private static String joinRel(String base, String name) {
+        String b = FileService.normalize(base == null ? "" : base);
+        String n = FileService.normalize(name == null ? "" : name);
+        if (b.isEmpty()) return n;
+        if (n.isEmpty()) return b;
+        return b + "/" + n;
+    }
+
+    private void copyRecursiveMixed(VirtualResolver.Resolved src,
+                                    VirtualResolver.Resolved dst) throws Exception {
+        boolean srcIsFolder;
+        if (src.isRemote) {
+            JSONObject st = RemoteShareService.stat(src.share, src.relPath);
+            srcIsFolder = st.optBoolean("isFolder", false);
+        } else {
+            srcIsFolder = Files.isDirectory(src.physicalPath);
+        }
+
+        if (srcIsFolder) {
+            if (dst.isRemote) {
+                try {
+                    RemoteShareService.mkdir(dst.share, dst.relPath);
+                } catch (IOException e) { /* ignore */ }
+            } else {
+                Files.createDirectories(dst.physicalPath);
+            }
+
+            List<Map<String, Object>> children = new ArrayList<>();
+            if (src.isRemote) {
+                JSONObject data = RemoteShareService.list(src.share, src.relPath, false);
+                JSONArray entries = data.optJSONArray("entries");
+                if (entries != null) {
+                    for (int i = 0; i < entries.length(); i++) {
+                        JSONObject eo = entries.getJSONObject(i);
+                        Map<String, Object> m = new LinkedHashMap<>();
+                        m.put("name", eo.optString("name", ""));
+                        m.put("isFolder", eo.optBoolean("isFolder", false));
+                        children.add(m);
+                    }
+                }
+            } else {
+                try (java.nio.file.DirectoryStream<Path> ds =
+                             Files.newDirectoryStream(src.physicalPath)) {
+                    for (Path p : ds) {
+                        Map<String, Object> m = new LinkedHashMap<>();
+                        m.put("name", p.getFileName().toString());
+                        m.put("isFolder", Files.isDirectory(p));
+                        children.add(m);
+                    }
+                }
+            }
+
+            for (Map<String, Object> child : children) {
+                String name = String.valueOf(child.get("name"));
+
+                VirtualResolver.Resolved rfc = new VirtualResolver.Resolved();
+                rfc.share = src.share;
+                rfc.relPath = joinRel(src.relPath, name);
+                rfc.isRemote = src.isRemote;
+                rfc.physicalPath = src.isRemote ? null : src.physicalPath.resolve(name);
+                rfc.remotePath = src.isRemote
+                        ? RemoteShareService.buildRemotePath(src.share, rfc.relPath) : null;
+
+                VirtualResolver.Resolved rtc = new VirtualResolver.Resolved();
+                rtc.share = dst.share;
+                rtc.relPath = joinRel(dst.relPath, name);
+                rtc.isRemote = dst.isRemote;
+                rtc.physicalPath = dst.isRemote ? null : dst.physicalPath.resolve(name);
+                rtc.remotePath = dst.isRemote
+                        ? RemoteShareService.buildRemotePath(dst.share, rtc.relPath) : null;
+
+                copyRecursiveMixed(rfc, rtc);
+            }
+        } else {
+            if (src.isRemote && dst.isRemote) {
+                // remote → remote (разные серверы)
+                RemoteShareService.ReadResult rr =
+                        RemoteShareService.read(src.share, src.relPath, null);
+                try {
+                    try {
+                        RemoteShareService.write(dst.share, dst.relPath,
+                                rr.body, rr.contentLength, rr.contentType);
+                    } catch (QuotaService.QuotaExceededException qee) {
+                        throw new IOException(qee);
+                    }
+                } finally {
+                    rr.close();
+                }
+            } else if (src.isRemote && !dst.isRemote) {
+                // remote → local
+                RemoteShareService.ReadResult rr =
+                        RemoteShareService.read(src.share, src.relPath, null);
+                try {
+                    Path parent = dst.physicalPath.getParent();
+                    if (parent != null && !Files.exists(parent)) Files.createDirectories(parent);
+                    Path temp = Files.createTempFile(parent, ".far-copy-", ".tmp");
+                    try {
+                        try (OutputStream os = Files.newOutputStream(temp,
+                                StandardOpenOption.WRITE,
+                                StandardOpenOption.TRUNCATE_EXISTING)) {
+                            byte[] buf = new byte[65536];
+                            int n;
+                            while ((n = rr.body.read(buf)) > 0) os.write(buf, 0, n);
+                        }
+                        try {
+                            Files.move(temp, dst.physicalPath,
+                                    StandardCopyOption.REPLACE_EXISTING,
+                                    StandardCopyOption.ATOMIC_MOVE);
+                        } catch (IOException fail) {
+                            Files.move(temp, dst.physicalPath,
+                                    StandardCopyOption.REPLACE_EXISTING);
+                        }
+                    } finally {
+                        try { Files.deleteIfExists(temp); } catch (IOException ignored) {}
+                    }
+                } finally {
+                    rr.close();
+                }
+            } else if (!src.isRemote && dst.isRemote) {
+                // local → remote
+                try (InputStream in = Files.newInputStream(src.physicalPath)) {
+                    long size = Files.size(src.physicalPath);
+                    String ct = Files.probeContentType(src.physicalPath);
+                    try {
+                        RemoteShareService.write(dst.share, dst.relPath, in, size, ct);
+                    } catch (QuotaService.QuotaExceededException qee) {
+                        throw new IOException(qee);
+                    }
+                }
+            } else {
+                // local → local (не должно происходить, но на всякий случай)
+                Path parent = dst.physicalPath.getParent();
+                if (parent != null && !Files.exists(parent)) Files.createDirectories(parent);
+                Files.copy(src.physicalPath, dst.physicalPath,
+                        StandardCopyOption.REPLACE_EXISTING);
+            }
+        }
+    }
+
+    private void deleteRecursiveMixed(VirtualResolver.Resolved src) throws Exception {
+        boolean isFolder;
+        if (src.isRemote) {
+            JSONObject st = RemoteShareService.stat(src.share, src.relPath);
+            isFolder = st.optBoolean("isFolder", false);
+        } else {
+            isFolder = Files.isDirectory(src.physicalPath);
+        }
+
+        if (isFolder) {
+            List<Map<String, Object>> children = new ArrayList<>();
+            if (src.isRemote) {
+                JSONObject data = RemoteShareService.list(src.share, src.relPath, false);
+                JSONArray entries = data.optJSONArray("entries");
+                if (entries != null) {
+                    for (int i = 0; i < entries.length(); i++) {
+                        JSONObject eo = entries.getJSONObject(i);
+                        Map<String, Object> m = new LinkedHashMap<>();
+                        m.put("name", eo.optString("name", ""));
+                        m.put("isFolder", eo.optBoolean("isFolder", false));
+                        children.add(m);
+                    }
+                }
+            } else {
+                try (java.nio.file.DirectoryStream<Path> ds =
+                             Files.newDirectoryStream(src.physicalPath)) {
+                    for (Path p : ds) {
+                        Map<String, Object> m = new LinkedHashMap<>();
+                        m.put("name", p.getFileName().toString());
+                        m.put("isFolder", Files.isDirectory(p));
+                        children.add(m);
+                    }
+                }
+            }
+
+            for (Map<String, Object> child : children) {
+                String name = String.valueOf(child.get("name"));
+                VirtualResolver.Resolved c = new VirtualResolver.Resolved();
+                c.share = src.share;
+                c.relPath = joinRel(src.relPath, name);
+                c.isRemote = src.isRemote;
+                c.physicalPath = src.isRemote ? null : src.physicalPath.resolve(name);
+                c.remotePath = src.isRemote
+                        ? RemoteShareService.buildRemotePath(src.share, c.relPath) : null;
+                deleteRecursiveMixed(c);
+            }
+        }
+
+        if (src.isRemote) {
+            try {
+                RemoteShareService.delete(src.share, src.relPath);
+            } catch (IOException e) {
+                // ignore
+            }
+        } else {
+            if (Files.exists(src.physicalPath)) {
+                FileService.delete(src.share.physicalPath(), src.relPath);
+            }
+        }
+    }
+
+    // ============================================================
+    // PUBLIC
+    // ============================================================
 
     private void handlePublic(HttpExchange ex, String path) throws Exception {
         String after = path.substring("/api/public/".length());
@@ -909,6 +1327,18 @@ public class ApiHandler implements HttpHandler {
             FileServer.sendError(ex, 403, "Not public: " + shareName);
             return;
         }
+
+        // NEW: remote public share
+        if (sh.isRemote()) {
+            String relNorm = FileService.normalize(rel);
+            if (sh.isFile() && !relNorm.isEmpty()) {
+                FileServer.sendError(ex, 404, "Not a file");
+                return;
+            }
+            RemoteShareService.serveToHttpExchange(ex, sh, relNorm);
+            return;
+        }
+
         Path fsPath;
         if (sh.isFile() && rel.isEmpty()) {
             fsPath = sh.physicalPath();
@@ -930,9 +1360,10 @@ public class ApiHandler implements HttpHandler {
         }
         serveFile(ex, fsPath);
     }
+
     // ============================================================
-// SERVER-COPY — копирование файлов без участия браузера
-// ============================================================
+    // SERVER-COPY
+    // ============================================================
 
     private void handleServerCopy(HttpExchange ex, String method,
                                   AuthService.Session s) throws Exception {
@@ -1064,7 +1495,6 @@ public class ApiHandler implements HttpHandler {
         ServerCopyService svc = FileServer.serverCopy();
         if (svc != null) {
             for (ServerCopyService.Task t : svc.list().values()) {
-                // Показываем только свои задачи, если это не admin
                 if (!Objects.equals(t.username, s.username)) continue;
                 arr.put(t.toJson());
             }
@@ -1079,14 +1509,13 @@ public class ApiHandler implements HttpHandler {
             FileServer.sendError(ex, 405, "Method not allowed");
             return;
         }
-        // Убрана проверка анонимности — как у /api/autostart (GET).
-        // Список не секретный, а POST /api/autostart всё равно требует auth.
         org.json.JSONArray apps = FileServer.androidApps();
         org.json.JSONObject resp = new org.json.JSONObject();
         resp.put("apps", apps);
         resp.put("count", apps.length());
         FileServer.sendJson(ex, 200, resp.toString());
     }
+
     private void handleCopyCancel(HttpExchange ex, String method,
                                   Map<String, String> q,
                                   AuthService.Session s) throws Exception {
@@ -1121,9 +1550,9 @@ public class ApiHandler implements HttpHandler {
         FileServer.sendJson(ex, 200, resp.toString());
     }
 
-// ------------------------------------------------------------
-// Хелперы
-// ------------------------------------------------------------
+    // ------------------------------------------------------------
+    // Хелперы
+    // ------------------------------------------------------------
 
     private String trimUrl(String u) {
         if (u == null) return "";

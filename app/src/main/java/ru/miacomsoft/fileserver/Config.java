@@ -62,12 +62,21 @@ public class Config {
 
     public static class Share {
         public String name = "";
+        /** Для local share — путь на локальном диске.
+         *  Для remote share — путь-префикс на удалённом сервере ("" = корень удалённого). */
         public String physical = "";
         public String type = "folder";
         public Set<String> access = new HashSet<>();
         public boolean anonymous = false;
         public Set<String> users = new HashSet<>();
         public long quotaMb = -1;
+
+        // ============================================================
+        // REMOTE SHARE — проксирование к другому FileServer
+        // ============================================================
+        public String remoteUrl  = "";
+        public String remoteUser = "";
+        public String remotePass = "";
 
         public boolean isFolder() { return "folder".equalsIgnoreCase(type); }
         public boolean isFile()   { return !isFolder(); }
@@ -77,16 +86,30 @@ public class Config {
         public boolean hasDelete() { return access.contains("delete"); }
         public boolean hasQuota()  { return quotaMb >= 0; }
 
+        /** Remote-share проксирует запросы к удалённому FileServer. */
+        public boolean isRemote() {
+            return remoteUrl != null && !remoteUrl.isEmpty();
+        }
+
         public boolean visibleTo(String username, boolean anonymousSession) {
             if (anonymous) return true;
             if (anonymousSession) return false;
             return username != null && users.contains(username);
         }
 
+        /**
+         * Локальный физический путь. Для remote-share — null
+         * (проверяйте isRemote() перед использованием).
+         */
         public Path physicalPath() {
+            if (isRemote()) return null;
             return java.nio.file.Paths.get(physical).toAbsolutePath().normalize();
         }
     }
+
+    // ============================================================
+    // Загрузка
+    // ============================================================
 
     public static Config load(Path configPath) throws IOException, JSONException {
         if (!Files.exists(configPath)) {
@@ -187,6 +210,21 @@ public class Config {
                 sh.anonymous = s.optBoolean("anonymous", false);
                 sh.quotaMb = s.optLong("quota", -1);
 
+                // === REMOTE-ПОЛЯ (алиасы: URL/remoteUrl, user_name/remoteUser, user_pass/remotePass)
+                String rUrl = s.optString("URL", "");
+                if (rUrl == null || rUrl.isEmpty()) rUrl = s.optString("remoteUrl", "");
+                rUrl = rUrl == null ? "" : rUrl.trim();
+                while (rUrl.endsWith("/")) rUrl = rUrl.substring(0, rUrl.length() - 1);
+                sh.remoteUrl = rUrl;
+
+                String rUser = s.optString("user_name", "");
+                if (rUser == null || rUser.isEmpty()) rUser = s.optString("remoteUser", "");
+                sh.remoteUser = rUser == null ? "" : rUser.trim();
+
+                String rPass = s.optString("user_pass", "");
+                if (rPass == null || rPass.isEmpty()) rPass = s.optString("remotePass", "");
+                sh.remotePass = rPass == null ? "" : rPass;
+
                 JSONArray acc = s.optJSONArray("access");
                 if (acc != null) {
                     for (int k = 0; k < acc.length(); k++) {
@@ -201,7 +239,10 @@ public class Config {
                         sh.users.add(us.getString(k));
                     }
                 }
-                if (sh.physical.isEmpty()) continue;
+
+                // Локальный share без physical не имеет смысла; remote — имеет
+                // (physical="" означает «корень удалённого сервера»).
+                if (!sh.isRemote() && sh.physical.isEmpty()) continue;
 
                 if (sh.isRoot()) {
                     if (rootShareLogged) continue;
@@ -297,6 +338,13 @@ public class Config {
             jo.put("anonymous", sh.anonymous);
             jo.put("users", new JSONArray(sh.users));
             jo.put("quota", sh.quotaMb);
+
+            // === REMOTE-ПОЛЯ (только если share действительно remote)
+            if (sh.isRemote()) {
+                jo.put("URL", sh.remoteUrl);
+                jo.put("user_name", sh.remoteUser);
+                jo.put("user_pass", sh.remotePass);
+            }
             arrS.put(jo);
         }
         root.put("shares", arrS);

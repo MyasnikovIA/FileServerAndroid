@@ -55,7 +55,6 @@ public class FileServerAndroid {
     }
 
     public void start() throws Exception {
-        // Инициализация проекта
         ProjectInitializer.InitResult init = ProjectInitializer.initialize(context);
         this.webRoot = init.webRoot;
         this.configTemp = init.configPath;
@@ -76,9 +75,7 @@ public class FileServerAndroid {
         serverCopy = new ServerCopyService();
         FileServer.bind(this, configTemp);
 
-        // ============================================================
         // HTTPS / HTTP
-        // ============================================================
         SSLContext sslContext = null;
         boolean httpsMode = false;
         if (config.httpsEnabled) {
@@ -96,13 +93,10 @@ public class FileServerAndroid {
                 }
             } else {
                 Log.w(TAG, "HTTPS enabled but keystore not found: " + keystorePath
-                        + " — using HTTP. Place keystore.p12 at that path and restart.");
+                        + " — using HTTP.");
             }
         }
 
-        // ============================================================
-        // Создание сервера (с fallback HTTPS → HTTP)
-        // ============================================================
         HttpServer srv = null;
         java.net.InetSocketAddress addr = new java.net.InetSocketAddress(config.host, config.port);
         actualProtocol = "http";
@@ -164,6 +158,11 @@ public class FileServerAndroid {
             try { serverCopy.shutdown(); } catch (Exception ignored) {}
             serverCopy = null;
         }
+        // NEW: очищаем кэш удалённых сессий — при следующем старте
+        // перелогинимся к remote-share заново (иначе можно получить 401
+        // на протухшем токене, если удалённый сервер был перезапущен).
+        try { RemoteShareService.clearAllSessions(); } catch (Exception ignored) {}
+
         FileServer.unbind();
         configTemp = null;
         actualProtocol = "http";
@@ -225,9 +224,7 @@ public class FileServerAndroid {
                 String action = intent != null ? intent.getAction() : null;
                 Log.i(TAG, "Media event: " + action);
                 new Thread(() -> {
-                    try {
-                        Thread.sleep(1500);
-                    } catch (InterruptedException ignored) {}
+                    try { Thread.sleep(1500); } catch (InterruptedException ignored) {}
                     try {
                         rescanAndRemountShares();
                     } catch (Exception e) {
@@ -294,6 +291,11 @@ public class FileServerAndroid {
         Set<String> alivePaths = new HashSet<>();
         List<Config.Share> staleExternal = new ArrayList<>();
         for (Config.Share sh : config.shares) {
+            // NEW: remote-share НЕ участвует в перемонтировании —
+            // у него physical — это путь-префикс на удалённом сервере,
+            // а не путь в локальной ФС.
+            if (sh.isRemote()) continue;
+
             if (sh.isRoot()) {
                 alivePaths.add(sh.physical);
                 continue;
@@ -307,6 +309,7 @@ public class FileServerAndroid {
         }
 
         for (Config.Share stale : staleExternal) {
+            if (stale.isRemote()) continue;
             File matched = null;
             String normOld = normalizeShareName(stale.name);
             for (Map.Entry<String, File> e : currentVolumes.entrySet()) {
@@ -393,10 +396,12 @@ public class FileServerAndroid {
         if (volName.isEmpty()) volName = "External_Drive";
 
         for (Config.Share sh : config.shares) {
+            if (sh.isRemote()) continue;
             if (dir.getAbsolutePath().equals(sh.physical)) return;
         }
 
         for (Config.Share sh : config.shares) {
+            if (sh.isRemote()) continue;
             if (sh.name.equals(volName)) {
                 File old = new File(sh.physical);
                 if (!old.exists() || !old.isDirectory()) {
@@ -430,9 +435,11 @@ public class FileServerAndroid {
 
     private void startWatcher() {
         for (Config.Share sh : config.shares) {
+            // NEW: пропускаем remote-share (у них physicalPath() == null)
+            if (sh.isRemote()) continue;
             if (sh.isFolder()) {
                 Path p = sh.physicalPath();
-                if (Files.isDirectory(p)) {
+                if (p != null && Files.isDirectory(p)) {
                     try {
                         fileWatcher = new FileWatcher(p, data -> FileServer.broadcastEvent("change", data));
                         fileWatcher.start();
@@ -552,6 +559,12 @@ public class FileServerAndroid {
         this.quota.invalidateAll();
 
         FileServer.bind(this, configTemp);
+
+        // NEW: сбрасываем кэш удалённых сессий — если в новом конфиге
+        // поменялись URL / user_name / user_pass у remote-share,
+        // следующий запрос сделает relogin.
+        try { RemoteShareService.clearAllSessions(); } catch (Exception ignored) {}
+
         restartFileWatcher();
 
         Log.i(TAG, "reloadConfig OK: shares=" + newCfg.shares.size()

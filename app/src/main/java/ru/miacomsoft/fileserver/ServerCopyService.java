@@ -1,5 +1,6 @@
 package ru.miacomsoft.fileserver;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.IOException;
@@ -13,18 +14,30 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
+import java.security.SecureRandom;
+import java.security.cert.X509Certificate;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
+import javax.net.ssl.HostnameVerifier;
+import javax.net.ssl.HttpsURLConnection;
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLSession;
+import javax.net.ssl.TrustManager;
+import javax.net.ssl.X509TrustManager;
+
 public class ServerCopyService {
 
-    private static final int  BUF              = 256 * 1024;    // 256 KB
+    private static final int  BUF              = 256 * 1024;   // 256 KB
     private static final int  CONNECT_TIMEOUT  = 15000;
     private static final int  READ_TIMEOUT     = 120000;
-    private static final long PROGRESS_STEP    = 1024 * 1024;   // 1 MB
+    private static final long PROGRESS_STEP    = 1024 * 1024;  // 1 MB
     private static final long PROGRESS_TIME_MS = 500;
     private static final int  PARALLEL_TASKS   = 2;
 
@@ -37,32 +50,86 @@ public class ServerCopyService {
             });
 
     // ============================================================
+    // SSL trust-all (для самоподписанных сертификатов на удалённых)
+    // ============================================================
+
+    private static volatile SSLContext sTrustAllSslContext;
+    private static volatile HostnameVerifier sTrustAllHostnameVerifier;
+
+    private static SSLContext getTrustAllSslContext() {
+        SSLContext ctx = sTrustAllSslContext;
+        if (ctx != null) return ctx;
+        synchronized (ServerCopyService.class) {
+            if (sTrustAllSslContext != null) return sTrustAllSslContext;
+            try {
+                SSLContext sc = SSLContext.getInstance("TLS");
+                sc.init(null, new TrustManager[]{ new X509TrustManager() {
+                    @Override public void checkClientTrusted(X509Certificate[] chain, String authType) {}
+                    @Override public void checkServerTrusted(X509Certificate[] chain, String authType) {}
+                    @Override public X509Certificate[] getAcceptedIssuers() { return new X509Certificate[0]; }
+                }}, new SecureRandom());
+                sTrustAllSslContext = sc;
+                return sc;
+            } catch (Exception e) {
+                return null;
+            }
+        }
+    }
+
+    private static HostnameVerifier getTrustAllHostnameVerifier() {
+        HostnameVerifier hv = sTrustAllHostnameVerifier;
+        if (hv != null) return hv;
+        synchronized (ServerCopyService.class) {
+            if (sTrustAllHostnameVerifier != null) return sTrustAllHostnameVerifier;
+            sTrustAllHostnameVerifier = new HostnameVerifier() {
+                @Override public boolean verify(String hostname, SSLSession session) { return true; }
+            };
+            return sTrustAllHostnameVerifier;
+        }
+    }
+
+    private static void configureHttps(HttpURLConnection conn) {
+        if (conn instanceof HttpsURLConnection) {
+            HttpsURLConnection hc = (HttpsURLConnection) conn;
+            try {
+                SSLContext sc = getTrustAllSslContext();
+                if (sc != null) hc.setSSLSocketFactory(sc.getSocketFactory());
+                hc.setHostnameVerifier(getTrustAllHostnameVerifier());
+            } catch (Exception ignored) {}
+        }
+    }
+
+    private static HttpURLConnection openHttp(String url) throws IOException {
+        HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
+        configureHttps(conn);
+        return conn;
+    }
+
+    // ============================================================
     // Task
     // ============================================================
 
     public static class Task {
         public String id;
-
         /** "local" | "push" | "pull" | "relay" */
         public String mode;
 
-        public String srcPath;      // виртуальный путь на локальном сервере (local/push)
-        public String srcUrl;       // база удалённого сервера (pull/relay)
-        public String srcToken;     // bearer для srcUrl
+        public String srcPath;
+        public String srcUrl;
+        public String srcToken;
         public String dstPath;
         public String dstUrl;
         public String dstToken;
 
-        /** Кто запустил (для permission checks в фоне). */
         public String username;
         public boolean isAnonymous;
 
-        public volatile String  status         = "queued"; // queued|running|done|error|canceled
-        public volatile long    bytesDone      = 0;
-        public volatile long    bytesTotal     = -1;
-        public volatile String  error          = null;
-        public volatile long    startedAt      = 0;
-        public volatile long    finishedAt     = 0;
+        public volatile String  status          = "queued";
+        public volatile long    bytesDone       = 0;
+        public volatile long    bytesTotal      = -1;
+        public volatile String  error           = null;
+        public volatile long    startedAt       = 0;
+        public volatile long    finishedAt      = 0;
         public volatile boolean cancelRequested = false;
 
         public JSONObject toJson() {
@@ -166,20 +233,207 @@ public class ServerCopyService {
     }
 
     // ------------------------------------------------------------
-    // LOCAL: копия внутри одного сервера (без сети)
+    // LOCAL: копия внутри сервера (может быть mixed local↔remote)
     // ------------------------------------------------------------
+
     private void runLocal(Task t, AuthService.Session session) throws Exception {
         VirtualResolver.Resolved src = VirtualResolver.resolve(
                 FileServer.auth(), session, t.srcPath, "read");
         VirtualResolver.Resolved dst = VirtualResolver.resolve(
                 FileServer.auth(), session, t.dstPath, "write");
 
+        // NEW: если один из концов — remote-share, идём в mixed-режим
+        if (src.isRemote || dst.isRemote) {
+            runLocalMixed(t, session, src, dst);
+            return;
+        }
+
+        // Чисто локальный случай
         if (!Files.exists(src.physicalPath)) {
             throw new IOException("Source not found: " + t.srcPath);
         }
         t.bytesTotal = FileService.sizeOf(src.physicalPath);
 
+        if (t.bytesTotal > 0) {
+            FileServer.quota().checkWriteQuota(dst.share, session, t.bytesTotal);
+        }
+
         copyRecursive(src.physicalPath, dst.physicalPath, t);
+    }
+
+    private void runLocalMixed(Task t, AuthService.Session session,
+                               VirtualResolver.Resolved src,
+                               VirtualResolver.Resolved dst) throws Exception {
+        // Размер (best effort) для прогресса
+        long total = 0;
+        try {
+            if (src.isRemote) {
+                JSONObject st = RemoteShareService.stat(src.share, src.relPath);
+                if (!st.optBoolean("isFolder", false)) {
+                    total = st.optLong("size", 0);
+                }
+            } else if (Files.isRegularFile(src.physicalPath)) {
+                total = Files.size(src.physicalPath);
+            }
+        } catch (Exception ignored) {}
+
+        t.bytesTotal = total;
+        if (total > 0 && !dst.isRemote) {
+            FileServer.quota().checkWriteQuota(dst.share, session, total);
+        }
+
+        copyMixed(src, dst, t);
+    }
+
+    private void copyMixed(VirtualResolver.Resolved src,
+                           VirtualResolver.Resolved dst,
+                           Task t) throws Exception {
+        if (t.cancelRequested) throw new IOException("Canceled");
+
+        // Определяем: папка это или файл
+        boolean srcIsFolder;
+        if (src.isRemote) {
+            JSONObject st = RemoteShareService.stat(src.share, src.relPath);
+            srcIsFolder = st.optBoolean("isFolder", false);
+        } else {
+            srcIsFolder = Files.isDirectory(src.physicalPath);
+        }
+
+        if (srcIsFolder) {
+            // Создаём папку на dst
+            if (dst.isRemote) {
+                try {
+                    RemoteShareService.mkdir(dst.share, dst.relPath);
+                } catch (IOException e) { /* ignore */ }
+            } else {
+                Files.createDirectories(dst.physicalPath);
+            }
+
+            // Список детей источника
+            List<Map<String, Object>> children = new ArrayList<>();
+            if (src.isRemote) {
+                JSONObject data = RemoteShareService.list(src.share, src.relPath, false);
+                JSONArray entries = data.optJSONArray("entries");
+                if (entries != null) {
+                    for (int i = 0; i < entries.length(); i++) {
+                        JSONObject eo = entries.getJSONObject(i);
+                        Map<String, Object> m = new LinkedHashMap<>();
+                        m.put("name", eo.optString("name", ""));
+                        m.put("isFolder", eo.optBoolean("isFolder", false));
+                        children.add(m);
+                    }
+                }
+            } else {
+                try (DirectoryStream<Path> ds = Files.newDirectoryStream(src.physicalPath)) {
+                    for (Path p : ds) {
+                        Map<String, Object> m = new LinkedHashMap<>();
+                        m.put("name", p.getFileName().toString());
+                        m.put("isFolder", Files.isDirectory(p));
+                        children.add(m);
+                    }
+                }
+            }
+
+            for (Map<String, Object> child : children) {
+                if (t.cancelRequested) throw new IOException("Canceled");
+                String name = String.valueOf(child.get("name"));
+
+                VirtualResolver.Resolved cSrc = new VirtualResolver.Resolved();
+                cSrc.share = src.share;
+                cSrc.relPath = joinRel(src.relPath, name);
+                cSrc.isRemote = src.isRemote;
+                cSrc.physicalPath = src.isRemote ? null : src.physicalPath.resolve(name);
+                cSrc.remotePath = src.isRemote
+                        ? RemoteShareService.buildRemotePath(src.share, cSrc.relPath) : null;
+
+                VirtualResolver.Resolved cDst = new VirtualResolver.Resolved();
+                cDst.share = dst.share;
+                cDst.relPath = joinRel(dst.relPath, name);
+                cDst.isRemote = dst.isRemote;
+                cDst.physicalPath = dst.isRemote ? null : dst.physicalPath.resolve(name);
+                cDst.remotePath = dst.isRemote
+                        ? RemoteShareService.buildRemotePath(dst.share, cDst.relPath) : null;
+
+                copyMixed(cSrc, cDst, t);
+            }
+        } else {
+            // Копирование одиночного файла
+            if (src.isRemote && dst.isRemote) {
+                // remote → remote (через наш поток)
+                RemoteShareService.ReadResult rr =
+                        RemoteShareService.read(src.share, src.relPath, null);
+                try {
+                    try {
+                        RemoteShareService.write(dst.share, dst.relPath,
+                                rr.body, rr.contentLength, rr.contentType);
+                    } catch (QuotaService.QuotaExceededException qee) {
+                        throw new IOException(qee);
+                    }
+                } finally {
+                    rr.close();
+                }
+            } else if (src.isRemote && !dst.isRemote) {
+                // remote → local
+                RemoteShareService.ReadResult rr =
+                        RemoteShareService.read(src.share, src.relPath, null);
+                try {
+                    Path parent = dst.physicalPath.getParent();
+                    if (parent != null && !Files.exists(parent)) Files.createDirectories(parent);
+                    Path temp = Files.createTempFile(parent, ".far-copy-", ".tmp");
+                    boolean moved = false;
+                    try {
+                        try (OutputStream os = Files.newOutputStream(temp,
+                                StandardOpenOption.WRITE,
+                                StandardOpenOption.TRUNCATE_EXISTING)) {
+                            byte[] buf = new byte[65536];
+                            int n;
+                            while ((n = rr.body.read(buf)) > 0) {
+                                if (t.cancelRequested) throw new IOException("Canceled");
+                                os.write(buf, 0, n);
+                                t.bytesDone += n;
+                            }
+                        }
+                        try {
+                            Files.move(temp, dst.physicalPath,
+                                    StandardCopyOption.REPLACE_EXISTING,
+                                    StandardCopyOption.ATOMIC_MOVE);
+                        } catch (IOException fail) {
+                            Files.move(temp, dst.physicalPath,
+                                    StandardCopyOption.REPLACE_EXISTING);
+                        }
+                        moved = true;
+                    } finally {
+                        if (!moved) try { Files.deleteIfExists(temp); } catch (IOException ignored) {}
+                    }
+                } finally {
+                    rr.close();
+                }
+            } else if (!src.isRemote && dst.isRemote) {
+                // local → remote
+                try (InputStream in = Files.newInputStream(src.physicalPath)) {
+                    long size = Files.size(src.physicalPath);
+                    String ct = Files.probeContentType(src.physicalPath);
+                    try {
+                        long total = RemoteShareService.write(
+                                dst.share, dst.relPath, in, size, ct);
+                        t.bytesDone += total;
+                    } catch (QuotaService.QuotaExceededException qee) {
+                        throw new IOException(qee);
+                    }
+                }
+            } else {
+                // оба локальных — сюда не должны попадать, но на всякий случай
+                copyRecursive(src.physicalPath, dst.physicalPath, t);
+            }
+        }
+    }
+
+    private static String joinRel(String base, String name) {
+        String b = FileService.normalize(base == null ? "" : base);
+        String n = FileService.normalize(name == null ? "" : name);
+        if (b.isEmpty()) return n;
+        if (n.isEmpty()) return b;
+        return b + "/" + n;
     }
 
     private void copyRecursive(Path src, Path dst, Task t) throws IOException {
@@ -226,55 +480,84 @@ public class ServerCopyService {
     }
 
     // ------------------------------------------------------------
-    // PUSH: локальный файл → удалённый сервер (PUT /api/write)
+    // PUSH: локальный (или remote) источник → удалённый URL (PUT /api/write)
     // ------------------------------------------------------------
+
     private void runPush(Task t, AuthService.Session session) throws Exception {
         VirtualResolver.Resolved src = VirtualResolver.resolve(
                 FileServer.auth(), session, t.srcPath, "read");
 
-        if (!Files.isRegularFile(src.physicalPath)) {
+        // Определяем размер и что это (файл/папка)
+        long srcSize;
+        boolean isFile;
+        if (src.isRemote) {
+            JSONObject st = RemoteShareService.stat(src.share, src.relPath);
+            isFile = !st.optBoolean("isFolder", false);
+            srcSize = isFile ? st.optLong("size", 0) : 0;
+        } else {
+            isFile = Files.isRegularFile(src.physicalPath);
+            srcSize = isFile ? Files.size(src.physicalPath) : 0;
+        }
+
+        if (!isFile) {
             throw new IOException("Source is not a regular file: " + t.srcPath);
         }
-        t.bytesTotal = Files.size(src.physicalPath);
+        t.bytesTotal = srcSize;
 
         String url = t.dstUrl + "/api/write?path="
-                + URLEncoder.encode(t.dstPath, "UTF-8");
+                + encodePath(t.dstPath);
 
-        HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
+        HttpURLConnection conn = openHttp(url);
         conn.setRequestMethod("PUT");
         conn.setConnectTimeout(CONNECT_TIMEOUT);
         conn.setReadTimeout(READ_TIMEOUT);
         conn.setDoOutput(true);
-        conn.setFixedLengthStreamingMode(t.bytesTotal);
+        if (srcSize > 0) conn.setFixedLengthStreamingMode(srcSize);
+        else             conn.setChunkedStreamingMode(BUF);
         conn.setRequestProperty("Content-Type", "application/octet-stream");
         if (t.dstToken != null && !t.dstToken.isEmpty()) {
             conn.setRequestProperty("Authorization", "Bearer " + t.dstToken);
         }
 
-        try (InputStream in = Files.newInputStream(src.physicalPath);
+        // Открываем InputStream источника (локальный или remote)
+        InputStream inStream;
+        RemoteShareService.ReadResult rr = null;
+        if (src.isRemote) {
+            rr = RemoteShareService.read(src.share, src.relPath, null);
+            inStream = rr.body;
+        } else {
+            inStream = Files.newInputStream(src.physicalPath);
+        }
+
+        try (InputStream in = inStream;
              OutputStream out = conn.getOutputStream()) {
             pumpWithProgress(in, out, t);
+        } finally {
+            if (rr != null) rr.close();
         }
 
         int code = conn.getResponseCode();
         if (code != 200) {
             String err = readError(conn);
+            conn.disconnect();
             throw new IOException("Remote PUT returned " + code
                     + (err.isEmpty() ? "" : ": " + err));
         }
+        conn.disconnect();
     }
 
     // ------------------------------------------------------------
-    // PULL: удалённый файл → локальный (GET /api/read)
+    // PULL: удалённый URL → локальный (или remote) dst (GET /api/read)
     // ------------------------------------------------------------
+
     private void runPull(Task t, AuthService.Session session) throws Exception {
         VirtualResolver.Resolved dst = VirtualResolver.resolve(
                 FileServer.auth(), session, t.dstPath, "write");
 
         String url = t.srcUrl + "/api/read?path="
-                + URLEncoder.encode(t.srcPath, "UTF-8");
+                + encodePath(t.srcPath);
 
-        HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
+        HttpURLConnection conn = openHttp(url);
         conn.setRequestMethod("GET");
         conn.setConnectTimeout(CONNECT_TIMEOUT);
         conn.setReadTimeout(READ_TIMEOUT);
@@ -285,6 +568,7 @@ public class ServerCopyService {
         int code = conn.getResponseCode();
         if (code != 200) {
             String err = readError(conn);
+            conn.disconnect();
             throw new IOException("Remote GET returned " + code
                     + (err.isEmpty() ? "" : ": " + err));
         }
@@ -292,6 +576,26 @@ public class ServerCopyService {
         long total = conn.getContentLengthLong();
         t.bytesTotal = total > 0 ? total : -1;
 
+        if (total > 0 && !dst.isRemote) {
+            FileServer.quota().checkWriteQuota(dst.share, session, total);
+        }
+
+        // NEW: remote dst — стримим напрямую в RemoteShareService
+        if (dst.isRemote) {
+            String ct = conn.getContentType();
+            try (InputStream in = conn.getInputStream()) {
+                try {
+                    RemoteShareService.write(dst.share, dst.relPath, in, total, ct);
+                } catch (QuotaService.QuotaExceededException qee) {
+                    throw new IOException(qee);
+                }
+            } finally {
+                conn.disconnect();
+            }
+            return;
+        }
+
+        // Local dst
         Path parent = dst.physicalPath.getParent();
         if (parent != null && !Files.exists(parent)) Files.createDirectories(parent);
 
@@ -322,14 +626,14 @@ public class ServerCopyService {
     }
 
     // ------------------------------------------------------------
-    // RELAY: удалённый A → удалённый B, через наш сервер как pipe
+    // RELAY: srcUrl → dstUrl (без локальной ФС)
     // ------------------------------------------------------------
+
     private void runRelay(Task t) throws Exception {
         String srcUrl = t.srcUrl + "/api/read?path="
-                + URLEncoder.encode(t.srcPath, "UTF-8");
+                + encodePath(t.srcPath);
 
-        HttpURLConnection srcConn =
-                (HttpURLConnection) new URL(srcUrl).openConnection();
+        HttpURLConnection srcConn = openHttp(srcUrl);
         srcConn.setRequestMethod("GET");
         srcConn.setConnectTimeout(CONNECT_TIMEOUT);
         srcConn.setReadTimeout(READ_TIMEOUT);
@@ -349,10 +653,9 @@ public class ServerCopyService {
         t.bytesTotal = total > 0 ? total : -1;
 
         String dstUrl = t.dstUrl + "/api/write?path="
-                + URLEncoder.encode(t.dstPath, "UTF-8");
+                + encodePath(t.dstPath);
 
-        HttpURLConnection dstConn =
-                (HttpURLConnection) new URL(dstUrl).openConnection();
+        HttpURLConnection dstConn = openHttp(dstUrl);
         dstConn.setRequestMethod("PUT");
         dstConn.setConnectTimeout(CONNECT_TIMEOUT);
         dstConn.setReadTimeout(READ_TIMEOUT);
@@ -381,6 +684,15 @@ public class ServerCopyService {
     // ------------------------------------------------------------
     // Хелперы
     // ------------------------------------------------------------
+
+    private static String encodePath(String path) {
+        if (path == null) return "";
+        try {
+            return URLEncoder.encode(path, "UTF-8").replace("+", "%20");
+        } catch (Exception e) {
+            return path;
+        }
+    }
 
     private void pumpWithProgress(InputStream in, OutputStream out, Task t)
             throws IOException {

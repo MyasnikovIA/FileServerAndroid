@@ -32,12 +32,14 @@ public class RootHandler implements HttpHandler {
         String clean = decoded.replace('\\', '/');
         while (clean.startsWith("/")) clean = clean.substring(1);
 
+        // 1. Статика
         Path staticFile = staticHandler.tryResolve(clean);
         if (staticFile != null) {
             staticHandler.serveFile(ex, staticFile);
             return;
         }
 
+        // 2. Явный share по первому сегменту
         int slash = clean.indexOf('/');
         String firstSeg = slash < 0 ? clean : clean.substring(0, slash);
 
@@ -48,12 +50,14 @@ public class RootHandler implements HttpHandler {
             return;
         }
 
+        // 3. Fallback на root share
         Config.Share rootShare = FileServer.config().findRootShare();
         if (rootShare != null) {
             serveFromShare(ex, rootShare, clean);
             return;
         }
 
+        // 4. 404
         FileServer.sendError(ex, 404,
                 "Static file not found and no shares configured: " + clean);
     }
@@ -86,6 +90,22 @@ public class RootHandler implements HttpHandler {
             return;
         }
 
+        // ============================================================
+        // NEW: REMOTE share — проксируем через RemoteShareService
+        // ============================================================
+        if (share.isRemote()) {
+            if (share.isFile() && !rel.isEmpty()) {
+                FileServer.sendError(ex, 404, "File share has no children");
+                return;
+            }
+            // Вся streaming + Range + Content-Type логика — в RemoteShareService
+            RemoteShareService.serveToHttpExchange(ex, share, rel);
+            return;
+        }
+
+        // ============================================================
+        // LOCAL share
+        // ============================================================
         Path shareRoot = share.physicalPath();
         Path target;
 
