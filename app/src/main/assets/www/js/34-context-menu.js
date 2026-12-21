@@ -174,6 +174,34 @@ FAR._ctxRenderMenu = function () {
     });
 
     // ============================================================
+    // MiSphere — открыть dual-fisheye изображение в конвертере
+    // (Android WebView через AndroidBridge или удалённый браузер через HTTP)
+    // ============================================================
+    const misphereName = isFile ? String(item.name || '') : '';
+    const misphereDot = misphereName.lastIndexOf('.');
+    const misphereExt = misphereDot > 0
+        ? misphereName.substring(misphereDot + 1).toLowerCase() : '';
+    if (isFile
+        && (misphereExt === 'jpg' || misphereExt === 'jpeg' || misphereExt === 'png')) {
+        entries.push({
+            label: 'Открыть в MiSphere',
+            icon: '📷',
+            enabled: hasDb,
+            action: function () {
+                if (typeof FAR.WM === 'undefined' || typeof FAR.WM.openApp !== 'function') {
+                    FAR.toast('WM-режим недоступен', 'error');
+                    return;
+                }
+                if (typeof FAR.WM.getApp !== 'function' || !FAR.WM.getApp('misphere')) {
+                    FAR.toast('Модуль MiSphere не загружен', 'error');
+                    return;
+                }
+                FAR.WM.openApp('misphere', { props: { file: item, side: side } });
+            }
+        });
+    }
+
+    // ============================================================
     // Установить приложение (только для .apk внутри Android WebView)
     // ============================================================
     if (isFile

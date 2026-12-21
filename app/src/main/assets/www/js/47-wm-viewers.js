@@ -1,6 +1,21 @@
 // ============================================================
 // 47-wm-viewers.js — Универсальные просмотрщики для WM-режима.
 // ============================================================
+//
+// АВТО-ДЕТЕКТ FISHEYE (2024):
+//   При открытии изображения (.jpg/.jpeg/.png) в viewer
+//   вызывается AndroidBridge.misphereQuickCheck(virtualPath) —
+//   быстрая проверка по заголовку (без декодирования пикселей).
+//   Если W/H ∈ [1.8..2.2] (typical dual-fisheye) — автоматически
+//   открывается вторым окном MiSphere Converter (WM-приложение
+//   'misphere'), с этим файлом в srcPath.
+//
+//   Guard: если MiSphere уже показывает этот файл — onReopen
+//   не вызывается (избегаем мигания/перерисовки).
+//
+//   В браузере (не Android) — AndroidBridge отсутствует, проверка
+//   не выполняется, viewer работает как обычно.
+// ============================================================
 
 FAR.WM._trackBlobUrl = function (win, url) {
     if (!win || !win.props || !url) return;
@@ -73,6 +88,93 @@ FAR.WM._finalizeViewer = function (win) {
     }
 };
 
+// ══════════════════════════════════════════════════════════════
+//  АВТО-ДЕТЕКТ FISHEYE
+// ══════════════════════════════════════════════════════════════
+
+/**
+ * Проверяет, является ли изображение dual-fisheye (2:1), и если да —
+ * открывает MiSphere Converter вторым окном поверх viewer.
+ *
+ * Проверка выполняется через AndroidBridge.misphereQuickCheck (WebView)
+ * или HTTP /api/misphere/quick-check (удалённый браузер). Сервер читает
+ * только заголовок JPEG/PNG через BitmapFactory.inJustDecodeBounds.
+ *
+ * Если не Android, нет bridge, не jpg/png — молча выходит.
+ *
+ * @param {Object} win  — viewer-окно
+ * @param {Object} item — fileIndex-элемент
+ * @param {string} side — 'left' | 'right'
+ * @param {string} ext  — расширение в нижнем регистре
+ */
+FAR.WM._maybeAutoOpenMisphere = async function (win, item, side, ext) {
+    // Только распространённые форматы (fisheye = jpg/png).
+    if (ext !== 'jpg' && ext !== 'jpeg' && ext !== 'png') return;
+    if (!item || !item.path) return;
+
+    // MiSphere-приложение должно быть зарегистрировано (67-misphere.js).
+    if (typeof FAR.WM.getApp !== 'function' || !FAR.WM.getApp('misphere')) return;
+
+    try {
+        const vpath = '/' + FAR.normPath(item.path);
+        let data;
+        if (window.AndroidBridge
+                && typeof window.AndroidBridge.misphereQuickCheck === 'function') {
+            const raw = window.AndroidBridge.misphereQuickCheck(vpath);
+            data = (typeof raw === 'string') ? JSON.parse(raw) : raw;
+        } else {
+            const headers = {};
+            try {
+                let token = FAR.authToken || '';
+                if (!token && FAR.side) {
+                    const ctx = FAR.side[FAR.activePanel || 'left'];
+                    if (ctx && ctx.db && ctx.db.token) token = ctx.db.token;
+                }
+                if (token) headers['Authorization'] = 'Bearer ' + token;
+            } catch (e) { /* ignore */ }
+            const r = await fetch('/api/misphere/quick-check?path=' +
+                encodeURIComponent(vpath), { credentials: 'include', headers: headers });
+            if (!r.ok) return;
+            data = await r.json();
+        }
+
+        if (!data || !data.available || !data.likelyFisheye) return;
+        if (!FAR.WM.getWindow(win.id) || !document.body.contains(win.el)) return;
+
+        // Guard: MiSphere уже показывает этот файл? Тогда не дёргаем onReopen.
+        if (FAR.WM.state && Array.isArray(FAR.WM.state.windows)) {
+            const itemPathNorm = FAR.normPath(item.path);
+            for (const w of FAR.WM.state.windows) {
+                if (w.appId === 'misphere' && w.props && w.props.file
+                        && FAR.normPath(w.props.file.path) === itemPathNorm) {
+                    return;
+                }
+            }
+        }
+
+        const w  = Math.round(data.width  || 0);
+        const h  = Math.round(data.height || 0);
+        const ratio = (typeof data.ratio === 'number') ? data.ratio : 0;
+
+        // Открываем MiSphere вторым окном. Singleton → onReopen,
+        // если уже открыт с другим файлом.
+        FAR.WM.openApp('misphere', { props: { file: item, side: side } });
+
+        FAR.toast(
+            '📷 Fisheye ' + w + '×' + h +
+            (ratio > 0 ? ' (ratio ' + ratio.toFixed(2) + ')' : '') +
+            ' — открыт MiSphere Converter',
+            'info'
+        );
+    } catch (e) {
+        console.warn('[MiSphere] auto-open failed:', e);
+    }
+};
+
+// ══════════════════════════════════════════════════════════════
+//  Кнопки ◀ / ▶ (навигация по тому же расширению + сохранение геометрии)
+// ══════════════════════════════════════════════════════════════
+
 FAR.WM._installViewerNavButtons = function (win, item, side) {
     if (!win || !win.el) return;
     const titlebar = win.el.querySelector('.wm-titlebar');
@@ -92,24 +194,16 @@ FAR.WM._installViewerNavButtons = function (win, item, side) {
     if (curIdx < 0) return;
 
     // ── Расширение файла (case-insensitive, точное совпадение) ──
-    //
-    //   "track.mp3"     → "mp3"
-    //   "IMAGE.JPG"     → "jpg"
-    //   ".gitignore"    → ""     (скрытый файл, точки в начале — без расширения)
-    //   "file."         → ""     (завершающая точка — без расширения)
-    //   "noext"         → ""
     function getExt(name) {
         const n = String(name || '');
         const dot = n.lastIndexOf('.');
-        if (dot <= 0) return '';              // нет точки или она в самом начале
-        if (dot === n.length - 1) return '';  // завершающая точка — расширения нет
+        if (dot <= 0) return '';
+        if (dot === n.length - 1) return '';
         return n.substring(dot + 1).toLowerCase();
     }
 
     const currentExt = getExt(item.name);
 
-    // Следующий/предыдущий файл ТОЛЬКО с тем же расширением.
-    // Папки и файлы с другим расширением пропускаются.
     const findFileIdx = function (fromIdx, dir) {
         let i = fromIdx + dir;
         while (i >= 0 && i < files.length) {
@@ -126,12 +220,6 @@ FAR.WM._installViewerNavButtons = function (win, item, side) {
     const nextIdx = findFileIdx(curIdx, +1);
 
     // ── Запоминание/восстановление геометрии окна ──
-    //
-    // При переключении файла окно НЕ должно «схлопываться» в размер
-    // по умолчанию. Снимаем снимок окна ДО переоткрытия и
-    // возвращаем его ПОСЛЕ — независимо от того, какую версию
-    // _reopenAppInWindow имеет проект (новая сама восстанавливает
-    // геометрию, старая — нет; наш wrapper страхует в любом случае).
     function saveWinGeometry() {
         const el = win.el;
         return {
@@ -182,7 +270,6 @@ FAR.WM._installViewerNavButtons = function (win, item, side) {
             const f = files[targetIdx];
             if (!f) return;
 
-            // Если окно было minimized — восстановим перед переключением
             if (win.minimized && typeof FAR.WM.restoreWindow === 'function') {
                 try { FAR.WM.restoreWindow(win.id); } catch (err) {}
             }
@@ -190,16 +277,12 @@ FAR.WM._installViewerNavButtons = function (win, item, side) {
             FAR._viewerSide  = side;
             FAR._viewerIndex = targetIdx;
 
-            // Снимок геометрии ДО перехода
             const geom = saveWinGeometry();
 
             try {
                 if (typeof FAR.WM._reopenAppInWindow === 'function') {
                     await FAR.WM._reopenAppInWindow(win, { file: f, side: side });
                 } else {
-                    // Fallback: если _reopenAppInWindow нет — открываем
-                    // в том же окне вручную через appDef.open, чтобы
-                    // не создавать новое окно с дефолтной геометрией.
                     try {
                         const oldDef = (FAR.WM.getApp && win.appId) ? FAR.WM.getApp(win.appId) : null;
                         if (oldDef && typeof oldDef.onClose === 'function') {
@@ -207,7 +290,6 @@ FAR.WM._installViewerNavButtons = function (win, item, side) {
                         }
                     } catch (err) {}
 
-                    // Определяем приложение для нового файла
                     let targetAppId = win.appId;
                     if (typeof FAR.WM._detectAppForItem === 'function') {
                         try {
@@ -226,17 +308,13 @@ FAR.WM._installViewerNavButtons = function (win, item, side) {
                         }
                         await newDef.open(win, win.props);
                     } else {
-                        // Совсем последний fallback — старое поведение
                         FAR.WM.closeWindow(win.id, true);
                         await FAR.openFile(f, side, targetIdx);
                     }
                 }
 
-                // Возвращаем геометрию — критично, если _reopenAppInWindow
-                // старая (не сохраняет размер/позицию).
                 restoreWinGeometry(geom);
 
-                // Убедимся, что окно остаётся активным/в фокусе
                 if (typeof FAR.WM.focusWindow === 'function' && FAR.WM.getWindow(win.id)) {
                     try { FAR.WM.focusWindow(win.id); } catch (err) {}
                 }
@@ -245,13 +323,11 @@ FAR.WM._installViewerNavButtons = function (win, item, side) {
                     FAR._selectFileInPanel(f, side);
                 }
 
-                // Сохраняем состояние окон (позиция/размер)
                 if (typeof FAR.WM._saveWindowStateDebounced === 'function') {
                     try { FAR.WM._saveWindowStateDebounced(); } catch (err) {}
                 }
             } catch (err) {
                 console.error('[WM nav] openFile failed:', err);
-                // При ошибке — тоже восстанавливаем геометрию
                 restoreWinGeometry(geom);
             }
         });
@@ -272,6 +348,10 @@ FAR.WM._installViewerNavButtons = function (win, item, side) {
         );
     }
 };
+
+// ══════════════════════════════════════════════════════════════
+//  Универсальный просмотрщик файлов
+// ══════════════════════════════════════════════════════════════
 
 FAR.WM._mountFileViewer = async function (win, props) {
     const item = props.file;
@@ -323,6 +403,9 @@ FAR.WM._mountFileViewer = async function (win, props) {
                 '<div style="width:100%;height:100%;display:flex;align-items:center;justify-content:center;background:#0b0b12;padding:10px;box-sizing:border-box;">' +
                 '  <img src="' + url + '" alt="" style="max-width:100%;max-height:100%;object-fit:contain;display:block;">' +
                 '</div>';
+
+            // ── NEW: авто-открытие MiSphere при fisheye ──
+            FAR.WM._maybeAutoOpenMisphere(win, item, side, ext);
         } else if (txtExts.indexOf(ext) !== -1 || !item.binary) {
             let text;
             try {

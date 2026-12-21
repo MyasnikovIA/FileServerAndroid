@@ -212,10 +212,11 @@ FAR.setActivePanel = function (side) {
     if (pl) pl.classList.toggle('active', side === 'left');
     if (pr) pr.classList.toggle('active', side === 'right');
 
-    FAR.renderPanel('left');
-    FAR.renderPanel('right');
-    FAR.updateSelectionInfo();
-    FAR.updateButtons();
+    // ВАЖНО: не перерисовываем панели через innerHTML — иначе DOM-узел
+    // под курсором уничтожается после первого клика, и Firefox не успевает
+    // сгенерировать dblclick (Chrome генерирует, Firefox — нет).
+    FAR._refreshPanelSelection('left');
+    FAR._refreshPanelSelection('right');
     FAR.saveUiState();
 };
 
@@ -262,6 +263,26 @@ FAR.navigatePanel = function (side, action) {
 // Обработчики кликов
 // ============================================================
 
+FAR._refreshPanelSelection = function (side) {
+    const ctx = FAR.side[side];
+    if (!ctx) return;
+    const listEl = document.getElementById(side === 'left' ? 'listLeft' : 'listRight');
+    if (listEl) {
+        const rows = listEl.querySelectorAll('.file-item');
+        rows.forEach(function (row) {
+            const idx = parseInt(row.getAttribute('data-index'), 10);
+            if (isNaN(idx)) return;
+            const isFocused = (FAR.activePanel === side) && (ctx.cursor === idx);
+            const isSelected = idx >= 0 && ctx.selectedIdx && ctx.selectedIdx.has(idx);
+            row.classList.toggle('focused', isFocused);
+            row.classList.toggle('selected', !isFocused && isSelected);
+        });
+    }
+    FAR.updateSelectionInfo();
+    FAR.updateButtons();
+    FAR.updateTotalSize();
+};
+
 FAR.handleItemClick = function (event, side, index) {
     event.stopPropagation();
     FAR.setActivePanel(side);
@@ -273,7 +294,7 @@ FAR.handleItemClick = function (event, side, index) {
         ctx.cursor = -1;
         ctx.selectedIdx.clear();
         ctx.anchor = -1;
-        FAR.renderPanel(side, { skipLoad: true });
+        FAR._refreshPanelSelection(side);
         FAR.saveUiState();
         return;
     }
@@ -301,7 +322,7 @@ FAR.handleItemClick = function (event, side, index) {
         selSet.add(index);
         ctx.anchor = index;
     }
-    FAR.renderPanel(side, { skipLoad: true });
+    FAR._refreshPanelSelection(side);
     FAR.saveUiState();
 };
 

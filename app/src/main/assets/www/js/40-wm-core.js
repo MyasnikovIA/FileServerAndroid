@@ -573,8 +573,14 @@ FAR.WM._bindGlobalEvents = function () {
         if (!FAR.WM.state.active) return;
         const sm = document.getElementById('wmStartMenu');
         const btn = document.getElementById('wmStartBtn');
+        // Подменю «Пуск» — отдельный fixed-элемент в #wmRoot, а не
+        // внутри #wmStartMenu. Без этой проверки mousedown по пункту
+        // подменю закрывал меню ДО pointerup, и пункты подменю
+        // (включая MiSphere) не кликались мышью в браузере.
+        const submenu = document.querySelector('.wm-start-submenu');
+        const inSubmenu = !!(submenu && submenu.contains(e.target));
         if (sm && sm.classList.contains('open') &&
-            !sm.contains(e.target) && !btn.contains(e.target)) {
+            !sm.contains(e.target) && !btn.contains(e.target) && !inSubmenu) {
             FAR.WM.closeStartMenu();
         }
         const cm = document.getElementById('wmContextMenu');

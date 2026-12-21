@@ -150,6 +150,10 @@ public class FileServerAndroid {
             try { server.stop(0); } catch (Exception ignored) {}
             server = null;
         }
+        if (server != null) {
+            try { server.stop(0); } catch (Exception ignored) {}
+            server = null;
+        }
         if (fileWatcher != null) {
             try { fileWatcher.stop(); } catch (Exception ignored) {}
             fileWatcher = null;

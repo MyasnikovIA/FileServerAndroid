@@ -50,4 +50,9 @@ dependencies {
     // Добавляем полноценный BouncyCastle для поддержки современных PKCS12
     implementation 'org.bouncycastle:bcprov-jdk15to18:1.77'
     implementation 'org.bouncycastle:bcpkix-jdk15to18:1.77'
+
+    // OpenCV для Android (официальный AAR из Maven Central)
+    // Нужен для модуля MiSphere: склейка dual-fisheye → equirectangular.
+    // Классы org.opencv.* и нативные libopencv_java490.so попадут в APK.
+    implementation 'org.opencv:opencv:4.9.0'
 }

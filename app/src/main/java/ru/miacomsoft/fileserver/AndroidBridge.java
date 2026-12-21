@@ -9,6 +9,7 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.drawable.Drawable;
 import android.net.Uri;
@@ -243,12 +244,6 @@ public class AndroidBridge {
 
     /**
      * Запуск приложения из серверного процесса (без WebView).
-     * Использует ApplicationContext. Требует FLAG_ACTIVITY_NEW_TASK.
-     *
-     * ВАЖНО (Android 10+): запуск Activity из фона ограничен (BAL).
-     * Если FileServer не на переднем плане — система может заблокировать
-     * startActivity. Тогда нужно разрешение SYSTEM_ALERT_WINDOW или
-     * держать FileServer на переднем плане.
      */
     public static boolean launchAppFromServer(String pkg, String activityName) {
         android.content.Context c = sStaticContext;
@@ -262,14 +257,12 @@ public class AndroidBridge {
             PackageManager pm = c.getPackageManager();
             Intent intent = null;
 
-            // 1. getLaunchIntentForPackage
             try {
                 intent = pm.getLaunchIntentForPackage(pkg);
             } catch (Throwable t) {
                 Log.w(TAG, "getLaunchIntentForPackage: " + t.getMessage());
             }
 
-            // 2. Явный ComponentName
             if (intent == null && activityName != null && !activityName.isEmpty()) {
                 try {
                     intent = new Intent(Intent.ACTION_MAIN);
@@ -280,7 +273,6 @@ public class AndroidBridge {
                 }
             }
 
-            // 3. queryIntentActivities
             if (intent == null) {
                 try {
                     Intent main = new Intent(Intent.ACTION_MAIN);
@@ -511,7 +503,6 @@ public class AndroidBridge {
         int slash = norm.indexOf('/');
         if (slash > 0) {
             Config.Share sh = cfg.findShare(norm.substring(0, slash));
-            // remote-share не имеет локального physicalPath — пропускаем
             if (sh != null && !sh.isRemote() && sh.isFolder()) {
                 try {
                     return sh.physicalPath().resolve(norm.substring(slash + 1)).normalize().toFile();
@@ -818,5 +809,293 @@ public class AndroidBridge {
             if (conn != null) try { conn.disconnect(); } catch (Exception ignored) {}
         }
         return att;
+    }
+
+    // ============================================================
+    // MiSphere — конвертер dual-fisheye → equirectangular
+    // ============================================================
+    //
+    // ВСЕ методы СИНХРОННЫЕ (@JavascriptInterface вызывается на
+    // WebView JS bridge thread — не UI). Быстрые — можно блокировать:
+    //   • misphereQuickCheck — 1-5 мс (только header JPEG/PNG)
+    //   • misphereModels     — <1 мс (enum в памяти)
+    //   • misphereStart      — <5 мс (создание Task + submit)
+    //   • misphereStatus/List/Cancel — <1 мс
+    //
+    // Прогресс ДОЛГИХ batch-задач JS опрашивает через misphereStatus
+    // каждые 500 мс (поллинг, как в GUI проекта 3 — там тоже
+    // SwingWorker + PropertyChangeListener).
+    // ============================================================
+
+    /**
+     * Быстрая проверка «это fisheye?» — читает только header JPEG/PNG
+     * через BitmapFactory.inJustDecodeBounds (без декодирования пикселей).
+     *
+     * Возвращает JSON:
+     *   { available: true/false, likelyFisheye: true/false,
+     *     width, height, ratio, [reason|error] }
+     *
+     * "likelyFisheye" = true, если W/H в диапазоне [1.8..2.2].
+     * Полная проверка (с «чёрными углами») делается в MISphereConverter
+     * уже при конвертации (convertIfNeeded).
+     *
+     * Для remote-share / несуществующих файлов — available=false.
+     * (resolveVirtualPath работает только с локальными share.)
+     */
+    @JavascriptInterface
+    public String misphereQuickCheck(String virtualPath) {
+        JSONObject res = new JSONObject();
+        try {
+            if (virtualPath == null || virtualPath.isEmpty()) {
+                res.put("available", false);
+                res.put("likelyFisheye", false);
+                res.put("reason", "empty path");
+                return res.toString();
+            }
+
+            File f = resolveVirtualPath(virtualPath);
+            if (f == null || !f.exists() || !f.isFile()) {
+                res.put("available", false);
+                res.put("likelyFisheye", false);
+                res.put("reason", "file not found or remote share");
+                return res.toString();
+            }
+
+            BitmapFactory.Options opts = new BitmapFactory.Options();
+            opts.inJustDecodeBounds = true;
+            BitmapFactory.decodeFile(f.getAbsolutePath(), opts);
+
+            int w = opts.outWidth;
+            int h = opts.outHeight;
+            if (w <= 0 || h <= 0) {
+                res.put("available", true);
+                res.put("likelyFisheye", false);
+                res.put("reason", "not a valid image");
+                return res.toString();
+            }
+
+            double ratio = (double) w / h;
+            boolean likely = (ratio >= 1.8 && ratio <= 2.2);
+
+            res.put("available", true);
+            res.put("likelyFisheye", likely);
+            res.put("width", w);
+            res.put("height", h);
+            res.put("ratio", ratio);
+            return res.toString();
+        } catch (Exception e) {
+            try {
+                res.put("available", false);
+                res.put("likelyFisheye", false);
+                res.put("error", e.getClass().getSimpleName()
+                        + (e.getMessage() != null ? ": " + e.getMessage() : ""));
+            } catch (Exception ignored) {}
+            return res.toString();
+        }
+    }
+
+    /**
+     * Список моделей камер (CameraModel enum → JSON).
+     * Возвращает { models: [{ id, displayName, defaultFov, flipY }, ...] }.
+     */
+    @JavascriptInterface
+    public String misphereModels() {
+        try {
+            JSONArray arr = new JSONArray();
+            for (CameraModel m : CameraModel.values()) {
+                JSONObject o = new JSONObject();
+                o.put("id", m.name());
+                o.put("displayName", m.displayName);
+                o.put("defaultFov", m.defaultFov);
+                o.put("flipY", m.flipY);
+                arr.put(o);
+            }
+            JSONObject resp = new JSONObject();
+            resp.put("models", arr);
+            return resp.toString();
+        } catch (Exception e) {
+            return misphereError(e);
+        }
+    }
+
+    /**
+     * Запуск задачи конвертации.
+     *
+     * requestJson = {
+     *   token: "..." (из JS: FAR.side[side].db.token или FAR.authToken),
+     *   mode: "single" | "batch",
+     *   // single:
+     *   srcPath: "/Share/file.jpg",   // виртуальный путь
+     *   dstPath: "/Share/pano.jpg",
+     *   // batch:
+     *   srcDir: "/Share/in", dstDir: "/Share/out",
+     *   outputPrefix: "pano_",
+     *   // settings:
+     *   fov: 195.0, flipY: false, quality: 95, checkFormat: true
+     * }
+     *
+     * Возвращает { ok: true, taskId, task } или { ok: false, error }.
+     * Дальше — опрос через misphereStatus(taskId).
+     */
+    @JavascriptInterface
+    public String misphereStart(String requestJson) {
+        try {
+            JSONObject req = new JSONObject(requestJson);
+            String token = req.optString("token", "");
+            String mode = req.optString("mode", "single").trim().toLowerCase();
+
+            String username = null;
+            if (!token.isEmpty()) {
+                TokenService.Token tok = FileServer.tokens().validate(token);
+                if (tok != null) username = tok.username;
+            }
+
+            MISphereService.Task t = new MISphereService.Task();
+            t.mode = mode;
+            t.username = username;
+            t.isAnonymous = (username == null);
+
+            if ("single".equals(mode)) {
+                t.srcPath = req.optString("srcPath", "").trim();
+                t.dstPath = req.optString("dstPath", "").trim();
+                if (t.srcPath.isEmpty() || t.dstPath.isEmpty()) {
+                    return misphereError("single mode requires srcPath and dstPath");
+                }
+            } else if ("batch".equals(mode)) {
+                t.srcDir = req.optString("srcDir", "").trim();
+                t.dstDir = req.optString("dstDir", "").trim();
+                t.outputPrefix = req.optString("outputPrefix", "");
+                if (t.srcDir.isEmpty() || t.dstDir.isEmpty()) {
+                    return misphereError("batch mode requires srcDir and dstDir");
+                }
+            } else {
+                return misphereError("Unknown mode: " + mode);
+            }
+
+            double fov = req.optDouble("fov", MISphereConverter.DEFAULT_FOV);
+            if (Double.isNaN(fov) || !Double.isFinite(fov)) {
+                fov = MISphereConverter.DEFAULT_FOV;
+            }
+            t.fov = fov;
+            t.flipY = req.optBoolean("flipY", false);
+            t.quality = req.optInt("quality", MISphereConverter.DEFAULT_QUALITY);
+            t.checkFormat = req.optBoolean("checkFormat", true);
+
+            MISphereService.Task started = MISphereService.get().start(t);
+
+            JSONObject resp = new JSONObject();
+            resp.put("ok", true);
+            resp.put("taskId", started.id);
+            resp.put("task", started.toJson());
+            return resp.toString();
+        } catch (Exception e) {
+            return misphereError(e);
+        }
+    }
+
+    /**
+     * Статус задачи. Возвращает Task.toJson() (с добавленным ok:true)
+     * или { ok: false, error } если задача не найдена.
+     */
+    @JavascriptInterface
+    public String misphereStatus(String taskId) {
+        try {
+            if (taskId == null || taskId.isEmpty()) {
+                return misphereError("taskId is required");
+            }
+            MISphereService.Task t = MISphereService.get().get(taskId);
+            if (t == null) {
+                return misphereError("Task not found: " + taskId);
+            }
+            JSONObject resp = t.toJson();
+            resp.put("ok", true);
+            return resp.toString();
+        } catch (Exception e) {
+            return misphereError(e);
+        }
+    }
+
+    /**
+     * Список задач текущего пользователя (по token).
+     * Если token пустой — возвращает все задачи (для отладки).
+     */
+    @JavascriptInterface
+    public String misphereList(String token) {
+        try {
+            String username = null;
+            if (token != null && !token.isEmpty()) {
+                TokenService.Token tok = FileServer.tokens().validate(token);
+                if (tok != null) username = tok.username;
+            }
+
+            JSONArray arr = new JSONArray();
+            MISphereService svc = MISphereService.get();
+            if (svc != null) {
+                for (MISphereService.Task t : svc.list().values()) {
+                    if (username != null && !username.equals(t.username)) continue;
+                    arr.put(t.toJson());
+                }
+            }
+            JSONObject resp = new JSONObject();
+            resp.put("ok", true);
+            resp.put("tasks", arr);
+            return resp.toString();
+        } catch (Exception e) {
+            return misphereError(e);
+        }
+    }
+
+    /**
+     * Отмена задачи. Проверяет владельца по token.
+     */
+    @JavascriptInterface
+    public String misphereCancel(String taskId, String token) {
+        try {
+            if (taskId == null || taskId.isEmpty()) {
+                return misphereError("taskId is required");
+            }
+            MISphereService svc = MISphereService.get();
+            MISphereService.Task t = svc.get(taskId);
+            if (t == null) {
+                return misphereError("Task not found: " + taskId);
+            }
+
+            if (token != null && !token.isEmpty()) {
+                TokenService.Token tok = FileServer.tokens().validate(token);
+                String reqUser = tok != null ? tok.username : null;
+                if (reqUser != null && !reqUser.equals(t.username)) {
+                    return misphereError("Not your task");
+                }
+            }
+
+            boolean ok = svc.cancel(taskId);
+            JSONObject resp = new JSONObject();
+            resp.put("ok", ok);
+            resp.put("taskId", taskId);
+            return resp.toString();
+        } catch (Exception e) {
+            return misphereError(e);
+        }
+    }
+
+    // ── helpers для MiSphere ──
+
+    private static String misphereError(Exception e) {
+        JSONObject o = new JSONObject();
+        try {
+            o.put("ok", false);
+            o.put("error", e.getClass().getSimpleName()
+                    + (e.getMessage() != null ? ": " + e.getMessage() : ""));
+        } catch (Exception ignored) {}
+        return o.toString();
+    }
+
+    private static String misphereError(String msg) {
+        JSONObject o = new JSONObject();
+        try {
+            o.put("ok", false);
+            o.put("error", msg == null ? "" : msg);
+        } catch (Exception ignored) {}
+        return o.toString();
     }
 }

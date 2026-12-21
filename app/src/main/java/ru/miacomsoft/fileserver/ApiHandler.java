@@ -1,5 +1,7 @@
 package ru.miacomsoft.fileserver;
 
+import android.graphics.BitmapFactory;
+
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpHandler;
 import org.json.JSONArray;
@@ -75,6 +77,12 @@ public class ApiHandler implements HttpHandler {
                 case "/api/server-copy/cancel":   handleCopyCancel(ex, method, q, session); return;
                 case "/api/apps":            handleApps(ex, method, session);            return;
                 case "/api/android/launch": handleAndroidLaunch(ex, method, q, session); return;
+                case "/api/misphere/models":      handleMisphereModels(ex, method);                 return;
+                case "/api/misphere/start":       handleMisphereStart(ex, method, session);         return;
+                case "/api/misphere/status":      handleMisphereStatus(ex, method, q, session);     return;
+                case "/api/misphere/list":        handleMisphereList(ex, method, session);          return;
+                case "/api/misphere/cancel":      handleMisphereCancel(ex, method, q, session);     return;
+                case "/api/misphere/quick-check": handleMisphereQuickCheck(ex, method, q, session); return;
                 default:
                     if (tryApiSharePath(ex, path)) return;
                     FileServer.sendErrorAndClose(ex, 404, "Unknown endpoint: " + path);
@@ -1515,6 +1523,226 @@ public class ApiHandler implements HttpHandler {
         resp.put("apps", apps);
         resp.put("count", apps.length());
         FileServer.sendJson(ex, 200, resp.toString());
+    }
+
+    // ============================================================
+    // MiSphere — HTTP-API для удалённого веб-клиента
+    // ============================================================
+
+    private void handleMisphereModels(HttpExchange ex, String method) throws Exception {
+        if (!"GET".equals(method)) {
+            FileServer.sendError(ex, 405, "Method not allowed");
+            return;
+        }
+        JSONArray arr = new JSONArray();
+        for (CameraModel m : CameraModel.values()) {
+            JSONObject o = new JSONObject();
+            o.put("id", m.name());
+            o.put("displayName", m.displayName);
+            o.put("defaultFov", m.defaultFov);
+            o.put("flipY", m.flipY);
+            arr.put(o);
+        }
+        JSONObject resp = new JSONObject();
+        resp.put("ok", true);
+        resp.put("models", arr);
+        FileServer.sendJson(ex, 200, resp.toString());
+    }
+
+    private void handleMisphereStart(HttpExchange ex, String method,
+                                     AuthService.Session s) throws Exception {
+        if (!"POST".equals(method)) {
+            FileServer.sendError(ex, 405, "Method not allowed");
+            return;
+        }
+        JSONObject req;
+        try {
+            req = new JSONObject(readBody(ex, 64 * 1024));
+        } catch (Exception e) {
+            sendMisphereError(ex, 400, "Invalid JSON body");
+            return;
+        }
+
+        String mode = req.optString("mode", "single").trim().toLowerCase(Locale.ROOT);
+        MISphereService.Task t = new MISphereService.Task();
+        t.mode = mode;
+        t.username = s.username;
+        t.isAnonymous = s.anonymous;
+
+        if ("single".equals(mode)) {
+            t.srcPath = req.optString("srcPath", "").trim();
+            t.dstPath = req.optString("dstPath", "").trim();
+            if (t.srcPath.isEmpty() || t.dstPath.isEmpty()) {
+                sendMisphereError(ex, 400, "single mode requires srcPath and dstPath");
+                return;
+            }
+        } else if ("batch".equals(mode)) {
+            t.srcDir = req.optString("srcDir", "").trim();
+            t.dstDir = req.optString("dstDir", "").trim();
+            t.outputPrefix = req.optString("outputPrefix", "");
+            if (t.srcDir.isEmpty() || t.dstDir.isEmpty()) {
+                sendMisphereError(ex, 400, "batch mode requires srcDir and dstDir");
+                return;
+            }
+        } else {
+            sendMisphereError(ex, 400, "Unknown mode: " + mode);
+            return;
+        }
+
+        double fov = req.optDouble("fov", MISphereConverter.DEFAULT_FOV);
+        if (Double.isNaN(fov) || !Double.isFinite(fov)) {
+            fov = MISphereConverter.DEFAULT_FOV;
+        }
+        t.fov = fov;
+        t.flipY = req.optBoolean("flipY", false);
+        t.quality = req.optInt("quality", MISphereConverter.DEFAULT_QUALITY);
+        t.checkFormat = req.optBoolean("checkFormat", true);
+
+        MISphereService.Task started = MISphereService.get().start(t);
+        JSONObject resp = new JSONObject();
+        resp.put("ok", true);
+        resp.put("taskId", started.id);
+        resp.put("task", started.toJson());
+        FileServer.sendJson(ex, 200, resp.toString());
+    }
+
+    private void handleMisphereStatus(HttpExchange ex, String method,
+                                      Map<String, String> q,
+                                      AuthService.Session s) throws Exception {
+        if (!"GET".equals(method)) {
+            FileServer.sendError(ex, 405, "Method not allowed");
+            return;
+        }
+        String id = q.get("taskId");
+        if (id == null || id.isEmpty()) {
+            sendMisphereError(ex, 400, "taskId is required");
+            return;
+        }
+        MISphereService.Task t = MISphereService.get().get(id);
+        if (t == null) {
+            sendMisphereError(ex, 404, "Task not found: " + id);
+            return;
+        }
+        if (!misphereCanAccess(t, s)) {
+            sendMisphereError(ex, 403, "Not your task");
+            return;
+        }
+        JSONObject resp = t.toJson();
+        resp.put("ok", true);
+        FileServer.sendJson(ex, 200, resp.toString());
+    }
+
+    private void handleMisphereList(HttpExchange ex, String method,
+                                    AuthService.Session s) throws Exception {
+        if (!"GET".equals(method)) {
+            FileServer.sendError(ex, 405, "Method not allowed");
+            return;
+        }
+        JSONArray arr = new JSONArray();
+        for (MISphereService.Task t : MISphereService.get().list().values()) {
+            if (!misphereCanAccess(t, s)) continue;
+            arr.put(t.toJson());
+        }
+        JSONObject resp = new JSONObject();
+        resp.put("ok", true);
+        resp.put("tasks", arr);
+        FileServer.sendJson(ex, 200, resp.toString());
+    }
+
+    private void handleMisphereCancel(HttpExchange ex, String method,
+                                      Map<String, String> q,
+                                      AuthService.Session s) throws Exception {
+        if (!"POST".equals(method)) {
+            FileServer.sendError(ex, 405, "Method not allowed");
+            return;
+        }
+        String id = q.get("taskId");
+        if (id == null || id.isEmpty()) {
+            sendMisphereError(ex, 400, "taskId is required");
+            return;
+        }
+        MISphereService.Task t = MISphereService.get().get(id);
+        if (t == null) {
+            sendMisphereError(ex, 404, "Task not found: " + id);
+            return;
+        }
+        if (!misphereCanAccess(t, s)) {
+            sendMisphereError(ex, 403, "Not your task");
+            return;
+        }
+        boolean ok = MISphereService.get().cancel(id);
+        JSONObject resp = new JSONObject();
+        resp.put("ok", ok);
+        resp.put("taskId", id);
+        FileServer.sendJson(ex, 200, resp.toString());
+    }
+
+    private void handleMisphereQuickCheck(HttpExchange ex, String method,
+                                          Map<String, String> q,
+                                          AuthService.Session s) throws Exception {
+        if (!"GET".equals(method)) {
+            FileServer.sendError(ex, 405, "Method not allowed");
+            return;
+        }
+        JSONObject res = new JSONObject();
+        String path = q.get("path");
+        if (path == null || path.isEmpty()) {
+            res.put("available", false);
+            res.put("likelyFisheye", false);
+            res.put("reason", "empty path");
+            FileServer.sendJson(ex, 200, res.toString());
+            return;
+        }
+        try {
+            VirtualResolver.Resolved r =
+                    VirtualResolver.resolve(FileServer.auth(), s, path, "read");
+            if (r.isRemote || r.physicalPath == null
+                    || !Files.isRegularFile(r.physicalPath)) {
+                res.put("available", false);
+                res.put("likelyFisheye", false);
+                res.put("reason", "file not found or remote share");
+            } else {
+                BitmapFactory.Options opts = new BitmapFactory.Options();
+                opts.inJustDecodeBounds = true;
+                BitmapFactory.decodeFile(r.physicalPath.toString(), opts);
+                int w = opts.outWidth;
+                int h = opts.outHeight;
+                if (w <= 0 || h <= 0) {
+                    res.put("available", true);
+                    res.put("likelyFisheye", false);
+                    res.put("reason", "not a valid image");
+                } else {
+                    double ratio = (double) w / h;
+                    boolean likely = (ratio >= 1.8 && ratio <= 2.2);
+                    res.put("available", true);
+                    res.put("likelyFisheye", likely);
+                    res.put("width", w);
+                    res.put("height", h);
+                    res.put("ratio", ratio);
+                }
+            }
+        } catch (Exception e) {
+            res.put("available", false);
+            res.put("likelyFisheye", false);
+            res.put("error", e.getClass().getSimpleName()
+                    + (e.getMessage() != null ? ": " + e.getMessage() : ""));
+        }
+        FileServer.sendJson(ex, 200, res.toString());
+    }
+
+    private boolean misphereCanAccess(MISphereService.Task t,
+                                      AuthService.Session s) {
+        if (t == null || s == null) return false;
+        if (s.anonymous) return t.isAnonymous;
+        return Objects.equals(t.username, s.username);
+    }
+
+    private void sendMisphereError(HttpExchange ex, int status,
+                                   String message) throws Exception {
+        JSONObject o = new JSONObject();
+        o.put("ok", false);
+        o.put("error", message == null ? "" : message);
+        FileServer.sendJson(ex, status, o.toString());
     }
 
     private void handleCopyCancel(HttpExchange ex, String method,
