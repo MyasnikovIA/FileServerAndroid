@@ -25,11 +25,41 @@ FAR.injectModals = function () {
         console.error('[injectModals] #modalRoot не найден в DOM');
         return;
     }
+    // ============================================================
+    // Порядок важен: сначала P2-модалки (connection, progress,
+    // loading, desktop) — они используются на старте. Потом — 15
+    // модалок из P1, нужные для просмотрщиков и WM-приложений.
+    //
+    // НЕ добавляются (модули не переносятся из P1):
+    //   modals/console.html
+    //   modals/ollama.html
+    //   modals/gpu-monitor.html
+    //   modals/videochat-viewer.html
+    //   modals/videochat-broadcaster.html
+    // ============================================================
     const files = [
+        // ── P2-базовые ──
         'modals/connection.html',
         'modals/progress.html',
         'modals/loading.html',
-        'modals/desktop.html'
+        'modals/desktop.html',
+
+        // ── P1-перенесённые (15 шт.) ──
+        'modals/viewer.html',
+        'modals/panorama-viewer.html',
+        'modals/panorama-editor.html',
+        'modals/db-picker.html',
+        'modals/mp3-viewer.html',
+        'modals/video-viewer.html',
+        'modals/jsdos-viewer.html',
+        'modals/emulator-viewer.html',
+        'modals/pdf-viewer.html',
+        'modals/lbrn2-viewer.html',
+        'modals/gcode-viewer.html',
+        'modals/browser.html',
+        'modals/gamepad-setup.html',
+        'modals/debug.html',
+        'modals/wm-file-dialog.html'
     ];
     let html = '';
     for (const f of files) {
@@ -169,7 +199,6 @@ document.addEventListener('DOMContentLoaded', async function () {
         return;
     }
 
-    // ── АВТОПОДКЛЮЧЕНИЕ УСПЕШНО ──
     FAR.applyConnectionToBoth(saved, autoResult.db, autoResult.fullUrl);
     FAR.updateAuthUI();
     FAR.toast('Подключение восстановлено', 'success');

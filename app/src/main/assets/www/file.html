@@ -4,9 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no, maximum-scale=1.0">
     <title>FileServer — Рабочий стол</title>
-
     <script src="lib/jszip/jszip.min.js"></script>
-
     <link rel="stylesheet" href="css/base.css">
     <link rel="stylesheet" href="css/panels.css">
     <link rel="stylesheet" href="css/context-menu.css">
@@ -36,10 +34,17 @@
     <link rel="stylesheet" href="css/gcode-viewer.css">
     <link rel="stylesheet" href="css/wm.css">
     <link rel="stylesheet" href="css/virtual-gamepad.css">
+    <link rel="stylesheet" href="css/login-gate.css">
 </head>
 <body>
 
-<!-- Единственный корневой контейнер для модалок (connection, progress, loading, desktop) -->
+<div id="loginGate" class="login-gate">
+    <div class="login-gate-card">
+        <button type="button" class="login-gate-btn" id="loginGateBtn">🔓 Войти</button>
+    </div>
+</div>
+
+<!-- Единственный корневой контейнер для модалок (connection, progress, loading, desktop + 15 из P1) -->
 <div id="modalRoot"></div>
 <div class="toast-container" id="toastContainer"></div>
 
@@ -111,9 +116,7 @@
 <script src="js/47-fullscreen.js"></script>
 <script src="js/48-wm-wallpaper.js"></script>
 <script src="js/49-wm-wallpaper-360.js"></script>
-<script src="js/51-console.js"></script>
-<script src="js/52-videochat-viewer.js"></script>
-<script src="js/53-videochat-broadcaster.js"></script>
+
 <script src="js/54-wm-panorama-editor.js"></script>
 <script src="js/55-wm-text-editor.js"></script>
 <script src="js/58-lbrn2-viewer.js"></script>
@@ -124,6 +127,6 @@
 <script src="js/63-android-apps.js"></script>
 <script src="js/64-autostart.js"></script>
 <script src="js/65-change-password.js"></script>
-
+<script src="js/66-login-gate.js"></script>
 </body>
 </html>

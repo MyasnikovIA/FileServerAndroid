@@ -6,6 +6,17 @@
 // защищает от «пустого входа»: логин пропущен (user не задан),
 // info отвечает 200 с пустым списком shares — раньше это
 // трактовалось как успех, WM открывался без дисков.
+//
+// АДАПТАЦИЯ ДЛЯ P2 (Android-клиент):
+//   • Не поддерживаются: console, hermes, videochat, ollama, gpu.
+//     Соответствующие модули не загружены в index.html.
+//   • Флаги FAR.consoleEnabled / FAR.videoChatEnabled /
+//     FAR.hermesEnabled явно выставляются в false — их читает
+//     09-auth.js, чтобы скрыть несуществующие кнопки тулбара.
+//   • Регистрация WM-приложений 'console'/'hermes' не выполняется.
+//   • Прокси-режим (X-Proxy-Target-Token) — сохранён (нужен
+//     Android-клиенту для подключения к внешним FileServer-ам
+//     через текущий origin).
 // ============================================================
 
 FAR.getDefaultConn = function () {
@@ -146,41 +157,21 @@ FAR.connectToDb = async function (cfg) {
     const client = result.client;
     const token  = result.token;
 
-    FAR.consoleEnabled = !!info.console;
-    FAR.videoChatEnabled = !!info.videoChatEnabled;
-    FAR.videoChatPort = (typeof info.videoChatPort === 'number' && info.videoChatPort > 0) ? info.videoChatPort : 8081;
-
-    FAR.hermesEnabled = !!info.hermesEnabled;
-    FAR.hermesTitle   = info.hermesTitle || 'Hermes Agent';
-    FAR.hermesIcon    = info.hermesIcon  || '☤';
+    // ============================================================
+    // P2 (Android-клиент): console / hermes / videochat НЕ
+    // поддерживаются — модули не загружены. Флаги явно в false,
+    // чтобы 09-auth.js корректно скрыл кнопки тулбара, а
+    // 05-connection-modal.js / 23-main.js не пытались вызывать
+    // несуществующие register*-функции.
+    // ============================================================
+    FAR.consoleEnabled   = false;
+    FAR.videoChatEnabled = false;
+    FAR.videoChatPort    = 0;
+    FAR.hermesEnabled    = false;
+    FAR.hermesTitle      = 'Hermes Agent';
+    FAR.hermesIcon       = '☤';
 
     FAR.registerServer(originalUrl);
-
-    if (FAR.consoleEnabled && typeof FAR.WM !== 'undefined' && typeof FAR.WM.registerConsoleApp === 'function') {
-        FAR.WM.registerConsoleApp();
-    } else if (typeof FAR.WM !== 'undefined' && typeof FAR.WM.unregisterConsoleApp === 'function') {
-        FAR.WM.unregisterConsoleApp();
-    }
-
-    if (typeof FAR.WM !== 'undefined') {
-        if (FAR.hermesEnabled && typeof FAR.WM.registerHermesApp === 'function') {
-            try { FAR.WM.registerHermesApp(); } catch (e) { /* ignore */ }
-            if (FAR.WM.state && FAR.WM.state.active
-                && typeof FAR.WM._scheduleDesktopRender === 'function') {
-                try { FAR.WM._scheduleDesktopRender(); } catch (e) { /* ignore */ }
-            }
-        } else if (typeof FAR.WM.unregisterHermesApp === 'function') {
-            try { FAR.WM.unregisterHermesApp(); } catch (e) { /* ignore */ }
-            if (FAR.WM.state && FAR.WM.state.active
-                && typeof FAR.WM._scheduleDesktopRender === 'function') {
-                try { FAR.WM._scheduleDesktopRender(); } catch (e) { /* ignore */ }
-            }
-        }
-    }
-
-    if (typeof FAR._updateHermesButton === 'function') {
-        try { FAR._updateHermesButton(); } catch (e) { /* ignore */ }
-    }
 
     await client.allDocs({ limit: 1 });
 
