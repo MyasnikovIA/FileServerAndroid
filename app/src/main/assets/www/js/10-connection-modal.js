@@ -15,9 +15,22 @@ FAR.openConnModal = function (required, side) {
     FAR.connModalRequired = !!required;
     FAR.connModalSide = side || null;
 
-    const modal = document.getElementById('connModal');
+    let modal = document.getElementById('connModal');
     if (!modal) {
-        console.error('[openConnModal] #connModal не вставлен в DOM');
+        // Последний шанс — переинжектить модалки
+        try {
+            if (typeof FAR.injectModals === 'function') FAR.injectModals();
+        } catch (e) {
+            console.warn('[openConnModal] injectModals retry failed:', e);
+        }
+        modal = document.getElementById('connModal');
+    }
+    if (!modal) {
+        console.error('[openConnModal] #connModal отсутствует в DOM. ' +
+            'Проверьте modals/connection.html и sync-XHR в FAR.injectModals.');
+        if (typeof FAR.toast === 'function') {
+            FAR.toast('Окно входа не найдено. Перезагрузите страницу.', 'error');
+        }
         return;
     }
 

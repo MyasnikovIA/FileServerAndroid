@@ -38,20 +38,15 @@
 </head>
 <body>
 
-<!-- Единственный корневой контейнер для модалок (connection, progress, loading, desktop) -->
-<div id="modalRoot"></div>
-<div class="toast-container" id="toastContainer"></div>
-
 <div id="loginGate" class="login-gate">
     <div class="login-gate-card">
-        <div class="login-gate-icon">🔐</div>
-        <h1 class="login-gate-title">FileServer</h1>
-        <p class="login-gate-subtitle">Войдите, чтобы открыть рабочий стол</p>
-        <button type="button" class="login-gate-btn"
-                onclick="FAR.openConnModal(true)">🔓 Войти</button>
+        <button type="button" class="login-gate-btn" id="loginGateBtn">🔓 Войти</button>
     </div>
 </div>
 
+<!-- Единственный корневой контейнер для модалок (connection, progress, loading, desktop) -->
+<div id="modalRoot"></div>
+<div class="toast-container" id="toastContainer"></div>
 <!-- Pannellum -->
 <script src="lib/Pannellum2_5_6/pannellum.js"></script>
 <script src="lib/Pannellum2_5_6/libpannellum.js"></script>

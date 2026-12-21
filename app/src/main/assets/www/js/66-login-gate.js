@@ -4,17 +4,18 @@
 //
 // Показывает по центру экрана большую кнопку «Войти», пока
 // пользователь не подключён к FileServer и не активирован
-// WM-режим. Кнопка открывает модалку авторизации (#connModal)
-// через FAR.openConnModal(true).
+// WM-режим. Кнопка открывает модалку авторизации (#connModal).
 //
-// Скрывается автоматически:
-//   • при успешном подключении  (FAR.applyConnectionToSide/Both)
-//   • при входе в WM           (FAR.WM.enter)
-//
-// Снова показывается:
-//   • при выходе из WM         (FAR.WM.exit — только если db=null)
-//   • при логауте              (FAR.onAuthButton → сброс FAR.db)
-//   • при загрузке страницы без валидного подключения
+// ВАЖНО:
+//   • Обработчик навешивается через addEventListener (клик +
+//     touchend с дебаунсом), чтобы гарантированно работать
+//     на тачпадах, тачскринах и в WebView.
+//   • Гейт СКРЫВАЕТСЯ, когда открывается любой модал (в первую
+//     очередь #connModal). Это решает проблему «модалка открылась,
+//     но её не видно под оверлеем».
+//   • Если #connModal ещё не вставлен в DOM — пробуем вызвать
+//     FAR.injectModals() повторно и сообщаем пользователю об
+//     ошибке через alert, чтобы клик не выглядел «мёртвым».
 
 FAR.updateLoginGate = function () {
     const gate = document.getElementById('loginGate');
@@ -23,7 +24,14 @@ FAR.updateLoginGate = function () {
     const isWM = !!(FAR.WM && FAR.WM.state && FAR.WM.state.active);
     const isConnected = !!FAR.db;
 
-    if (isWM || isConnected) {
+    // Модалка подключения может быть уже открыта (в т.ч. поверх гейта)
+    let isConnModalOpen = false;
+    const connModal = document.getElementById('connModal');
+    if (connModal && !connModal.classList.contains('hidden')) {
+        isConnModalOpen = true;
+    }
+
+    if (isWM || isConnected || isConnModalOpen) {
         gate.classList.add('hidden');
     } else {
         gate.classList.remove('hidden');
@@ -31,17 +39,81 @@ FAR.updateLoginGate = function () {
 };
 
 // ============================================================
-// Хуки: обновляем состояние гейта при изменении подключения
-// и при входе/выходе из WM.
+// Обработчик кнопки «Войти»
+// ============================================================
+
+(function bindLoginGateButton() {
+
+    let lastFire = 0;
+
+    function fire(e) {
+        if (e) {
+            try { e.preventDefault(); } catch (err) {}
+            try { e.stopPropagation(); } catch (err) {}
+        }
+
+        // Дебаунс: touchend и click могут прийти подряд — обрабатываем один раз
+        const now = Date.now();
+        if (now - lastFire < 350) return;
+        lastFire = now;
+
+        if (typeof FAR.openConnModal !== 'function') {
+            console.error('[LoginGate] FAR.openConnModal is not defined');
+            alert('Не удалось открыть окно входа: модуль подключения не загружен.\n' +
+                  'Перезагрузите страницу.');
+            return;
+        }
+
+        // Если модалки нет в DOM — пробуем инжектировать повторно
+        if (!document.getElementById('connModal')) {
+            try {
+                if (typeof FAR.injectModals === 'function') FAR.injectModals();
+            } catch (err) {
+                console.warn('[LoginGate] injectModals retry failed:', err);
+            }
+        }
+
+        if (!document.getElementById('connModal')) {
+            alert('Не удалось открыть окно входа: модалка #connModal не найдена.\n' +
+                  'Проверьте, что файл modals/connection.html существует, ' +
+                  'и перезагрузите страницу.');
+            return;
+        }
+
+        FAR.openConnModal(false);   // false → пользователь может отменить
+    }
+
+    function bind() {
+        const btn = document.getElementById('loginGateBtn');
+        if (!btn || btn._farLoginBound) return;
+        btn._farLoginBound = true;
+
+        btn.addEventListener('click', fire);
+        // Резервный путь для тач-устройств: если браузер не сгенерирует click
+        btn.addEventListener('touchend', fire, { passive: true });
+        // И для стилуса/пера
+        btn.addEventListener('pointerup', function (e) {
+            if (e.pointerType === 'pen' || e.pointerType === 'touch') fire(e);
+        });
+    }
+
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', bind);
+    } else {
+        bind();
+    }
+})();
+
+// ============================================================
+// Хуки: пересчитываем видимость гейта при смене состояния
 // ============================================================
 
 (function installLoginGateHooks() {
 
-    // 1. Подключение к БД
+    // 1) applyConnectionToSide / applyConnectionToBoth
     function hookConnection() {
         if (typeof FAR.applyConnectionToSide !== 'function') {
-            setTimeout(hookConnection, 100);
-            return;
+            setTimeout(hookConnection, 100); return;
         }
         if (FAR._loginGateConnHooked) return;
         FAR._loginGateConnHooked = true;
@@ -62,11 +134,10 @@ FAR.updateLoginGate = function () {
     }
     hookConnection();
 
-    // 2. WM.enter / WM.exit
+    // 2) WM.enter / WM.exit
     function hookWM() {
         if (typeof FAR.WM === 'undefined' || typeof FAR.WM.enter !== 'function') {
-            setTimeout(hookWM, 100);
-            return;
+            setTimeout(hookWM, 100); return;
         }
         if (FAR.WM._loginGateHooked) return;
         FAR.WM._loginGateHooked = true;
@@ -86,10 +157,36 @@ FAR.updateLoginGate = function () {
         };
     }
     hookWM();
+
+    // 3) openConnModal / closeConnModal — прячем гейт, когда открыт модал
+    function hookConnModal() {
+        if (typeof FAR.openConnModal !== 'function') {
+            setTimeout(hookConnModal, 100); return;
+        }
+        if (FAR._loginGateConnModalHooked) return;
+        FAR._loginGateConnModalHooked = true;
+
+        const origOpen = FAR.openConnModal;
+        FAR.openConnModal = function () {
+            const r = origOpen.apply(this, arguments);
+            setTimeout(FAR.updateLoginGate, 0);
+            return r;
+        };
+
+        if (typeof FAR.closeConnModal === 'function') {
+            const origClose = FAR.closeConnModal;
+            FAR.closeConnModal = function () {
+                const r = origClose.apply(this, arguments);
+                setTimeout(FAR.updateLoginGate, 0);
+                return r;
+            };
+        }
+    }
+    hookConnModal();
 })();
 
 // ============================================================
-// Начальное состояние — при загрузке страницы
+// Первичный рендер
 // ============================================================
 
 if (document.readyState === 'loading') {
