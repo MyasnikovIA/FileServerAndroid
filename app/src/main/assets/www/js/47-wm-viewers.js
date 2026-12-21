@@ -91,11 +91,31 @@ FAR.WM._installViewerNavButtons = function (win, item, side) {
     });
     if (curIdx < 0) return;
 
+    // ── Расширение файла (case-insensitive, точное совпадение) ──
+    //
+    // Правила:
+    //   "track.mp3"     → "mp3"
+    //   "IMAGE.JPG"     → "jpg"
+    //   ".gitignore"    → ""     (скрытый файл, точки в начале — без расширения)
+    //   "file."         → ""     (завершающая точка — без расширения)
+    //   "noext"         → ""
+    function getExt(name) {
+        const n = String(name || '');
+        const dot = n.lastIndexOf('.');
+        if (dot <= 0) return '';              // нет точки или она в самом начале (скрытый файл)
+        if (dot === n.length - 1) return '';  // завершающая точка — расширения нет
+        return n.substring(dot + 1).toLowerCase();
+    }
+
+    const currentExt = getExt(item.name);
+
     const findFileIdx = function (fromIdx, dir) {
         let i = fromIdx + dir;
         while (i >= 0 && i < files.length) {
             const it = files[i];
-            if (it && !it.isFolder) return i;
+            if (it && !it.isFolder) {
+                if (getExt(it.name) === currentExt) return i;
+            }
             i += dir;
         }
         return -1;
@@ -113,9 +133,20 @@ FAR.WM._installViewerNavButtons = function (win, item, side) {
             e.stopPropagation();
             const f = files[targetIdx];
             if (!f) return;
-            FAR.WM.closeWindow(win.id, true);
+
+            FAR._viewerSide  = side;
+            FAR._viewerIndex = targetIdx;
+
             try {
-                await FAR.openFile(f, side, targetIdx);
+                if (typeof FAR.WM._reopenAppInWindow === 'function') {
+                    await FAR.WM._reopenAppInWindow(win, { file: f, side: side });
+                } else {
+                    FAR.WM.closeWindow(win.id, true);
+                    await FAR.openFile(f, side, targetIdx);
+                }
+                if (typeof FAR._selectFileInPanel === 'function') {
+                    FAR._selectFileInPanel(f, side);
+                }
             } catch (err) {
                 console.error('[WM nav] openFile failed:', err);
             }
@@ -125,10 +156,16 @@ FAR.WM._installViewerNavButtons = function (win, item, side) {
 
     const firstAction = actions.firstChild;
     if (prevIdx >= 0) {
-        actions.insertBefore(createNavBtn('◀', prevIdx, 'Предыдущий файл'), firstAction);
+        actions.insertBefore(
+            createNavBtn('◀', prevIdx, 'Предыдущий файл (то же расширение)'),
+            firstAction
+        );
     }
     if (nextIdx >= 0) {
-        actions.insertBefore(createNavBtn('▶', nextIdx, 'Следующий файл'), firstAction);
+        actions.insertBefore(
+            createNavBtn('▶', nextIdx, 'Следующий файл (то же расширение)'),
+            firstAction
+        );
     }
 };
 
