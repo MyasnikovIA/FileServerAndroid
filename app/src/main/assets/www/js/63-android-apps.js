@@ -1,6 +1,19 @@
 // ============================================================
 // 63-android-apps.js — Android программы + Settings + Launcher + APK
 // ============================================================
+//
+// Запуск приложений:
+//   • Встроенный WebView приложения FileServer:
+//         window.AndroidBridge.launchApp(pkg, activity) → startActivity
+//   • Внешний браузер (Chrome на ПК / телефоне, другой клиент):
+//         POST /api/android/launch?pkg=...&activity=...
+//         → сервер вызывает AndroidBridge.launchAppFromServer(...)
+//         → startActivity с FLAG_ACTIVITY_NEW_TASK
+//
+// Список приложений:
+//   • Встроенный WebView:     window.AndroidBridge.getApps()  (локально)
+//   • Внешний браузер:        GET /api/apps                    (с сервера)
+// ============================================================
 
 (function () {
     'use strict';
@@ -13,6 +26,10 @@
         apps: []
     };
 
+    // ============================================================
+    // Определение, в каком контексте работаем
+    // ============================================================
+
     function isInAndroidApp() {
         try {
             if (typeof window.AndroidBridge === 'undefined' || !window.AndroidBridge) return false;
@@ -20,6 +37,72 @@
             return !!window.AndroidBridge.isAndroidApp();
         } catch (e) { return false; }
     }
+
+    function hasAndroidLaunchBridge() {
+        try {
+            return (typeof window.AndroidBridge !== 'undefined')
+                && window.AndroidBridge
+                && (typeof window.AndroidBridge.launchApp === 'function');
+        } catch (e) { return false; }
+    }
+
+    // ============================================================
+    // Базовый URL FileServer
+    // ============================================================
+    // Определяем по цепочке: currentConn.url → side[*].db.url →
+    // FAR.db.url → location.origin. Всегда возвращаем БЕЗ trailing '/'.
+
+    function getServerBase() {
+        function norm(u) {
+            if (!u) return '';
+            return String(u).replace(/\/+$/, '');
+        }
+        try {
+            if (FAR.currentConn && FAR.currentConn.url) {
+                return norm(FAR.currentConn.url);
+            }
+        } catch (e) {}
+        try {
+            if (FAR.side) {
+                for (var i = 0; i < 2; i++) {
+                    var k = (i === 0) ? 'left' : 'right';
+                    var c = FAR.side[k];
+                    if (c && c.db && c.db.url) {
+                        return norm(c.db.url);
+                    }
+                }
+            }
+        } catch (e) {}
+        try {
+            if (FAR.db && FAR.db.url) {
+                return norm(FAR.db.url);
+            }
+        } catch (e) {}
+        try {
+            return norm(location.origin);
+        } catch (e) {
+            return '';
+        }
+    }
+
+    /**
+     * Регистрирует base в FAR._knownServers, чтобы глобальная fetch-обёртка
+     * (04b-auth-token.js) подставила Authorization: Bearer <token>.
+     * Без этого обёртка не тронет запрос, и мы останемся только на куке
+     * (которая может не отправиться при CORS).
+     */
+    function ensureServerRegistered(base) {
+        if (!base) return;
+        try {
+            if (typeof FAR.registerServer === 'function') {
+                FAR.registerServer(base);
+            }
+        } catch (e) { /* ignore */ }
+    }
+
+    // ============================================================
+    // Загрузка списка приложений
+    // ============================================================
 
     function loadApps() {
         try {
@@ -42,6 +125,13 @@
     // Запуск приложения
     // ============================================================
 
+    /**
+     * Запуск приложения:
+     *   1) встроенный WebView → AndroidBridge.launchApp (прямой вызов)
+     *   2) внешний браузер   → POST /api/android/launch
+     *
+     * Возвращает true, если запрос на запуск отправлен (или мост вернул true).
+     */
     function launchApp(pkg, activity) {
         console.log('[AndroidPrograms] launchApp JS: pkg=' + pkg + ' act=' + activity);
 
@@ -53,40 +143,86 @@
             return false;
         }
 
-        if (typeof window.AndroidBridge === 'undefined' || !window.AndroidBridge) {
-            console.error('[AndroidPrograms] window.AndroidBridge === undefined');
+        // ── Вариант 1: встроенный WebView ──
+        if (hasAndroidLaunchBridge()) {
+            try {
+                console.log('[AndroidPrograms] calling bridge.launchApp...');
+                const ok = window.AndroidBridge.launchApp(pkg, activity || '');
+                console.log('[AndroidPrograms] bridge.launchApp returned: ' + ok);
+                if (ok) return true;
+
+                // Мост вернул false — приложение не найдено / BAL блокирует /
+                // что-то ещё. Попробуем HTTP-fallback (может сработать, если
+                // мост есть, но activity не найдена — серверный метод
+                // попробует другой путь поиска intent).
+                console.warn('[AndroidPrograms] bridge.launchApp returned false — trying HTTP fallback');
+                return launchAppViaHttp(pkg, activity);
+            } catch (e) {
+                console.error('[AndroidPrograms] bridge.launchApp EXCEPTION:', e);
+                // Не показываем ошибку сразу — пробуем HTTP
+                return launchAppViaHttp(pkg, activity);
+            }
+        }
+
+        // ── Вариант 2: внешний браузер ──
+        console.log('[AndroidPrograms] AndroidBridge unavailable — HTTP launch');
+        return launchAppViaHttp(pkg, activity);
+    }
+
+    /**
+     * HTTP-fallback запуска приложения: POST /api/android/launch.
+     * Использует fetch-обёртку из 04b-auth-token.js (Bearer + cookie).
+     * Возвращает true — запрос отправлен (результат покажет toast).
+     */
+    function launchAppViaHttp(pkg, activity) {
+        const base = getServerBase();
+        if (!base) {
+            console.error('[AndroidPrograms] launchAppViaHttp: cannot determine server base');
             if (window.FAR && typeof FAR.toast === 'function') {
-                FAR.toast('Мост AndroidBridge недоступен', 'error');
+                FAR.toast('Не удалось определить адрес сервера', 'error');
             }
             return false;
         }
 
-        if (typeof window.AndroidBridge.launchApp !== 'function') {
-            console.error('[AndroidPrograms] window.AndroidBridge.launchApp is not a function');
-            if (window.FAR && typeof FAR.toast === 'function') {
-                FAR.toast('Метод launchApp недоступен', 'error');
-            }
-            return false;
-        }
+        ensureServerRegistered(base);
 
-        try {
-            console.log('[AndroidPrograms] calling bridge.launchApp...');
-            const ok = window.AndroidBridge.launchApp(pkg, activity || '');
-            console.log('[AndroidPrograms] bridge.launchApp returned: ' + ok);
-            if (!ok) {
-                if (window.FAR && typeof FAR.toast === 'function') {
-                    FAR.toast('Не удалось запустить: ' + pkg, 'error');
+        const url = base + '/api/android/launch'
+            + '?pkg=' + encodeURIComponent(pkg)
+            + '&activity=' + encodeURIComponent(activity || '');
+
+        console.log('[AndroidPrograms] HTTP launch: POST ' + url);
+
+        fetch(url, {
+            method: 'POST',
+            credentials: 'include'
+        })
+            .then(function (r) {
+                if (!r.ok) {
+                    return r.json().catch(function () { return { ok: false, error: 'HTTP ' + r.status }; });
                 }
-                return false;
-            }
-            return true;
-        } catch (e) {
-            console.error('[AndroidPrograms] bridge.launchApp EXCEPTION:', e);
-            if (window.FAR && typeof FAR.toast === 'function') {
-                FAR.toast('Ошибка: ' + e.message, 'error');
-            }
-            return false;
-        }
+                return r.json().catch(function () { return { ok: false, error: 'bad JSON' }; });
+            })
+            .then(function (res) {
+                if (res && res.ok) {
+                    if (window.FAR && typeof FAR.toast === 'function') {
+                        FAR.toast('Запуск: ' + (pkg || ''), 'success');
+                    }
+                } else {
+                    var msg = (res && res.error) ? res.error : 'не удалось запустить';
+                    console.error('[AndroidPrograms] HTTP launch failed:', res);
+                    if (window.FAR && typeof FAR.toast === 'function') {
+                        FAR.toast('Ошибка запуска: ' + msg, 'error');
+                    }
+                }
+            })
+            .catch(function (e) {
+                console.error('[AndroidPrograms] HTTP launch network error:', e);
+                if (window.FAR && typeof FAR.toast === 'function') {
+                    FAR.toast('Ошибка сети: ' + (e && e.message ? e.message : 'unknown'), 'error');
+                }
+            });
+
+        return true;
     }
 
     // ============================================================
@@ -184,9 +320,7 @@
 
     /**
      * Регистрирует каждое Android-приложение как WM-приложение.
-     * ИСПРАВЛЕНИЕ: обработчик onContextMenu перенесён ВНУТРЬ forEach,
-     * где appId определён. Раньше был дублирующий блок registerApp()
-     * вне цикла, который падал с "appId is not defined".
+     * Обработчик onContextMenu — внутри forEach (там appId определён).
      */
     function registerApps() {
         if (!window.FAR || !FAR.WM || typeof FAR.WM.registerApp !== 'function') {
@@ -210,8 +344,7 @@
                 androidActivity: app.activity || '',
                 directLaunch: function () { launchApp(app.pkg, app.activity); },
 
-                // ← Единственный обработчик ПКМ, теперь внутри forEach
-                onContextMenu: function(e) {
+                onContextMenu: function (e) {
                     e.preventDefault();
                     e.stopPropagation();
 
@@ -219,7 +352,7 @@
                     if (!menu) return;
                     menu.innerHTML = '';
 
-                    FAR.WM._addCtxItem(menu, '🚀 Добавить в автозапуск', function() {
+                    FAR.WM._addCtxItem(menu, '🚀 Добавить в автозапуск', function () {
                         FAR.Autostart.addAndroidApp(app.pkg, app.activity || '', app.label);
                     });
 
@@ -229,7 +362,7 @@
             if (FAR.WM.APP_CATEGORY_MAP) FAR.WM.APP_CATEGORY_MAP[appId] = 'android';
         });
 
-        // Кнопка "Обновить список" — в конце категории
+        // Кнопка "Обновить список"
         FAR.WM.registerApp({
             id: 'android:refresh',
             title: '🔄 Обновить список',
@@ -346,13 +479,14 @@
         registerSettingsApp();
         registerDefaultLauncherApp();
     }
+
     function initRemoteApps() {
         fetch('/api/apps', { credentials: 'include' })
             .then(r => r.ok ? r.json() : { apps: [] })
             .then(d => {
                 const arr = Array.isArray(d.apps) ? d.apps : [];
-                arr.sort((a, b) => String(a.label||a.pkg||'')
-                    .localeCompare(String(b.label||b.pkg||''), 'ru'));
+                arr.sort((a, b) => String(a.label || a.pkg || '')
+                    .localeCompare(String(b.label || b.pkg || ''), 'ru'));
                 FAR.AndroidPrograms.available = true;
                 FAR.AndroidPrograms.apps = arr;
                 if (arr.length > 0) registerApps();

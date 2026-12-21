@@ -74,6 +74,7 @@ public class ApiHandler implements HttpHandler {
                 case "/api/server-copy/list":     handleCopyList(ex, method, session);    return;
                 case "/api/server-copy/cancel":   handleCopyCancel(ex, method, q, session); return;
                 case "/api/apps":            handleApps(ex, method, session);            return;
+                case "/api/android/launch": handleAndroidLaunch(ex, method, q, session); return;
                 default:
                     if (tryApiSharePath(ex, path)) return;
                     FileServer.sendErrorAndClose(ex, 404, "Unknown endpoint: " + path);
@@ -1574,5 +1575,32 @@ public class ApiHandler implements HttpHandler {
             }
             return new String(buf.toByteArray(), StandardCharsets.UTF_8).trim();
         }
+    }
+    private void handleAndroidLaunch(HttpExchange ex, String method,
+                                     Map<String, String> q,
+                                     AuthService.Session s) throws Exception {
+        if (!"POST".equals(method) && !"GET".equals(method)) {
+            FileServer.sendError(ex, 405, "Method not allowed");
+            return;
+        }
+        if (s == null || s.anonymous) {
+            FileServer.sendError(ex, 403, "Authenticated users only");
+            return;
+        }
+
+        String pkg = q.getOrDefault("pkg", "").trim();
+        String act = q.getOrDefault("activity", "").trim();
+        if (pkg.isEmpty()) {
+            FileServer.sendError(ex, 400, "pkg is required");
+            return;
+        }
+
+        boolean ok = AndroidBridge.launchAppFromServer(pkg, act);
+
+        JSONObject resp = new JSONObject();
+        resp.put("ok", ok);
+        resp.put("pkg", pkg);
+        if (!ok) resp.put("error", "Failed to launch app (see logcat: AndroidBridge)");
+        FileServer.sendJson(ex, ok ? 200 : 500, resp.toString());
     }
 }

@@ -76,10 +76,12 @@ public class AndroidBridge {
         this.context = activity.getApplicationContext();
         sStaticContext = this.context;
     }
+
     private AndroidBridge(android.content.Context ctx) {
         this.activity = null;
         this.context  = ctx;
     }
+
     public static org.json.JSONArray getInstalledApps() {
         android.content.Context c = sStaticContext;
         if (c == null) return new org.json.JSONArray();
@@ -89,6 +91,7 @@ public class AndroidBridge {
             return new org.json.JSONArray();
         }
     }
+
     public static void setContext(android.content.Context ctx) {
         sStaticContext = ctx;
     }
@@ -234,6 +237,80 @@ public class AndroidBridge {
             return true;
         } catch (Throwable t) {
             Log.e(TAG, "launchApp: handler.post failed", t);
+            return false;
+        }
+    }
+
+    /**
+     * Запуск приложения из серверного процесса (без WebView).
+     * Использует ApplicationContext. Требует FLAG_ACTIVITY_NEW_TASK.
+     *
+     * ВАЖНО (Android 10+): запуск Activity из фона ограничен (BAL).
+     * Если FileServer не на переднем плане — система может заблокировать
+     * startActivity. Тогда нужно разрешение SYSTEM_ALERT_WINDOW или
+     * держать FileServer на переднем плане.
+     */
+    public static boolean launchAppFromServer(String pkg, String activityName) {
+        android.content.Context c = sStaticContext;
+        if (c == null) {
+            Log.e(TAG, "launchAppFromServer: static context is null");
+            return false;
+        }
+        if (pkg == null || pkg.isEmpty()) return false;
+
+        try {
+            PackageManager pm = c.getPackageManager();
+            Intent intent = null;
+
+            // 1. getLaunchIntentForPackage
+            try {
+                intent = pm.getLaunchIntentForPackage(pkg);
+            } catch (Throwable t) {
+                Log.w(TAG, "getLaunchIntentForPackage: " + t.getMessage());
+            }
+
+            // 2. Явный ComponentName
+            if (intent == null && activityName != null && !activityName.isEmpty()) {
+                try {
+                    intent = new Intent(Intent.ACTION_MAIN);
+                    intent.addCategory(Intent.CATEGORY_LAUNCHER);
+                    intent.setComponent(new ComponentName(pkg, activityName));
+                } catch (Throwable t) {
+                    Log.w(TAG, "ComponentName: " + t.getMessage());
+                }
+            }
+
+            // 3. queryIntentActivities
+            if (intent == null) {
+                try {
+                    Intent main = new Intent(Intent.ACTION_MAIN);
+                    main.addCategory(Intent.CATEGORY_LAUNCHER);
+                    main.setPackage(pkg);
+                    List<ResolveInfo> list = pm.queryIntentActivities(main, 0);
+                    if (list != null && !list.isEmpty()) {
+                        ResolveInfo ri = list.get(0);
+                        intent = new Intent(Intent.ACTION_MAIN);
+                        intent.addCategory(Intent.CATEGORY_LAUNCHER);
+                        intent.setComponent(new ComponentName(
+                                ri.activityInfo.packageName, ri.activityInfo.name));
+                    }
+                } catch (Throwable t) {
+                    Log.w(TAG, "queryIntentActivities: " + t.getMessage());
+                }
+            }
+
+            if (intent == null) {
+                Log.w(TAG, "launchAppFromServer: no intent for " + pkg);
+                return false;
+            }
+
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            c.startActivity(intent);
+            Log.i(TAG, "launchAppFromServer OK: " + pkg);
+            return true;
+
+        } catch (Throwable t) {
+            Log.e(TAG, "launchAppFromServer failed for " + pkg, t);
             return false;
         }
     }
@@ -434,7 +511,7 @@ public class AndroidBridge {
         int slash = norm.indexOf('/');
         if (slash > 0) {
             Config.Share sh = cfg.findShare(norm.substring(0, slash));
-            // NEW: remote-share не имеет локального physicalPath — пропускаем
+            // remote-share не имеет локального physicalPath — пропускаем
             if (sh != null && !sh.isRemote() && sh.isFolder()) {
                 try {
                     return sh.physicalPath().resolve(norm.substring(slash + 1)).normalize().toFile();
