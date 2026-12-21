@@ -1,10 +1,196 @@
 // ============================================================
-// Просмотр игр через EmulatorJS в полноэкранной модалке
+// 30-emulator-viewer.js — Просмотр игр через EmulatorJS (модалка)
 // ============================================================
+//
+// МУЛЬТИ-ЭКЗЕМПЛЯР (2024):
+//   • В открытии инстанса НЕ используются глобальные
+//     window.EJS_player / EJS_core / EJS_gameUrl / EJS_emulator.
+//     Всё передаётся через config-объект во второй аргумент
+//     конструктора EmulatorJS.
+//   • Ссылка на инстанс — в FAR._emulatorInstance (модалка
+//     singleton: одновременно открыта только одна).
+//   • WM-окна EmulatorJS живут в win.props._emulatorInstance и
+//     никак не пересекаются с модалкой.
+//   • _hardStopEmulatorJS(emu) — работает точечно по переданному
+//     инстансу, не трогая чужие.
+//   • AudioContext модалки отслеживаются в FAR._emuAudioContexts.
+//     WM-окна — в emu._farAudioContexts (см. 48-wm-viewers-emu.js).
+//     Это разделяет kill модалки и kill WM-окна.
+// ============================================================
+
+// ============================================================
+// ПАТЧ EmulatorJS.prototype.handleResize
+// ============================================================
+FAR._patchEmulatorJSResize = function () {
+    const E = window.EmulatorJS;
+    if (!E || !E.prototype) return false;
+
+    const proto = E.prototype;
+    if (proto._farPatchedHandleResize) return true;
+
+    const orig = proto.handleResize;
+    if (typeof orig !== 'function') return false;
+
+    proto.handleResize = function () {
+        try {
+            if (!this || !this.elements || !this.elements.parent) return;
+            if (!this.elements.parent.isConnected) return;
+            return orig.apply(this, arguments);
+        } catch (e) {
+            // Зомби-инстанс — гасим молча
+        }
+    };
+    proto._farPatchedHandleResize = true;
+    console.log('[EmulatorJS] handleResize патчен (null-safe)');
+    return true;
+};
+
+FAR._patchEmulatorJSInstanceResize = function (emu) {
+    if (!emu || emu._farPatchedResizeInstance) return;
+    const orig = emu.handleResize;
+    if (typeof orig !== 'function') return;
+    emu.handleResize = function () {
+        try {
+            if (!this || !this.elements || !this.elements.parent) return;
+            if (!this.elements.parent.isConnected) return;
+            return orig.apply(this, arguments);
+        } catch (e) { /* swallow */ }
+    };
+    emu._farPatchedResizeInstance = true;
+};
+
+// Фильтр ошибок — belt-and-suspenders
+if (!FAR._ejsResizeErrorFilterInstalled) {
+    FAR._ejsResizeErrorFilterInstalled = true;
+    window.addEventListener('error', function (ev) {
+        try {
+            const msg = ev && ev.message ? String(ev.message) : '';
+            if (msg.indexOf("Cannot read properties of null") !== -1 &&
+                (msg.indexOf("classList") !== -1 || msg.indexOf("parent") !== -1)) {
+                try { ev.preventDefault(); ev.stopPropagation(); } catch (e) {}
+                return true;
+            }
+        } catch (e) {}
+    }, true);
+}
+
+// ============================================================
+// Жёсткая остановка EmulatorJS (модальная версия)
+// ============================================================
+//
+// Работает ТОЧЕЧНО по переданному emu.
+// Закрывает:
+//   • emu._farAudioContexts (если есть — для совместимости с WM-версией)
+//   • FAR._emuAudioContexts (модальная глобальная — для модалки)
+//   • собственный audioContext / Module.audioContext эмулятора
+//
+// НЕ трогает ресурсы других EmulatorJS-инстансов.
+// ============================================================
+if (!FAR._hardStopEmulatorJS) {
+    FAR._hardStopEmulatorJS = function (emu) {
+        if (!emu) return;
+
+        // 1. Останавливаем игровой цикл
+        try {
+            if (emu.gameManager && typeof emu.gameManager.toggleMainLoop === 'function') {
+                emu.gameManager.toggleMainLoop(0);
+            }
+        } catch (e) { /* ignore */ }
+
+        try {
+            if (emu.Module && typeof emu.Module.pauseMainLoop === 'function') {
+                emu.Module.pauseMainLoop();
+            }
+        } catch (e) { /* ignore */ }
+
+        // 2. Останавливаем звук (WebAudio) этого инстанса
+        try {
+            const ctx =
+                (emu.Module && emu.Module.AL && emu.Module.AL.currentCtx &&
+                    emu.Module.AL.currentCtx.audioCtx) ||
+                (emu.Module && emu.Module.audioContext) ||
+                (emu.AudioContext) ||
+                (emu.audioContext) ||
+                null;
+
+            if (ctx && typeof ctx.close === 'function' && ctx.state !== 'closed') {
+                try { ctx.close(); } catch (e) {}
+            }
+        } catch (e) { /* ignore */ }
+
+        // 2b. Локальные AudioContext этого инстанса (WM-стиль)
+        try {
+            if (Array.isArray(emu._farAudioContexts)) {
+                for (const c of emu._farAudioContexts) {
+                    try {
+                        if (c && typeof c.close === 'function' && c.state !== 'closed') c.close();
+                    } catch (e) {}
+                }
+                emu._farAudioContexts = [];
+            }
+        } catch (e) { /* ignore */ }
+
+        // 2c. Модальные AudioContext (FAR._emuAudioContexts)
+        //     Используется только модалкой (singleton). WM-окна
+        //     используют emu._farAudioContexts и сюда не попадают.
+        try {
+            if (Array.isArray(FAR._emuAudioContexts)) {
+                for (const c of FAR._emuAudioContexts) {
+                    try {
+                        if (c && typeof c.close === 'function' && c.state !== 'closed') c.close();
+                    } catch (e) {}
+                }
+                FAR._emuAudioContexts = [];
+            }
+        } catch (e) { /* ignore */ }
+
+        // 3. Встроенные pause / stop / destroy
+        try { if (typeof emu.pause === 'function')   emu.pause(true); } catch (e) {}
+        try { if (typeof emu.stop === 'function')    emu.stop();      } catch (e) {}
+        try { if (typeof emu.destroy === 'function') emu.destroy();   } catch (e) {}
+
+        // 4. Прерываем WASM
+        try {
+            if (emu.Module && typeof emu.Module.abort === 'function') {
+                emu.Module.abort();
+            }
+        } catch (e) { /* ignore */ }
+
+        // 5. Гасим <audio>/<video>/<iframe> внутри контейнеров
+        try {
+            const containers = [];
+            const byRoot = document.getElementById('emulatorRoot');
+            const byEmu  = document.getElementById('emulator');
+            if (byRoot) containers.push(byRoot);
+            if (byEmu)  containers.push(byEmu);
+            document.querySelectorAll('.emulator-root').forEach(function (el) {
+                containers.push(el);
+            });
+
+            for (const container of containers) {
+                if (!container) continue;
+                container.querySelectorAll('audio, video, iframe').forEach(function (el) {
+                    try {
+                        if (typeof el.pause === 'function') el.pause();
+                        el.src = '';
+                        if (typeof el.load === 'function') el.load();
+                    } catch (e) {}
+                });
+            }
+        } catch (e) { /* ignore */ }
+
+        // 6. Обнуляем глобальную ссылку — только если это тот же инстанс
+        try {
+            if (window.EJS_emulator === emu) window.EJS_emulator = null;
+        } catch (e) { /* ignore */ }
+    };
+}
 
 FAR._emulatorInstance = null;
 FAR._emulatorCurrentItem = null;
+FAR._emulatorCurrentSide = null;
 FAR._emulatorBlobUrls = [];
+FAR._emuAudioContexts = [];
 FAR._ejsLoaderPromise = null;
 FAR._ejsLibraryLoaded = false;
 FAR._emulatorKeyHandler = null;
@@ -27,9 +213,9 @@ FAR.EMULATOR_EXT_TO_CORE = {
     'col': 'coleco', 'cv': 'coleco',
     // Commodore 64
     'd64': 'vice_x64sc',
-    // Nintendo DS / GBA / GB
-    'nds': 'nds', 'gba': 'gba', 'gb': 'gb',
-    // Из выпадающего меню EmulatorJS (по системам)
+    // Nintendo DS / GBA / GB / GBC
+    'nds': 'nds', 'gba': 'gba', 'gb': 'gb', 'gbc': 'gb', 'sgb': 'gb',
+    // PSX
     'psx': 'psx', 'bin': 'psx', 'cue': 'psx', 'img': 'psx',
     'iso': 'psx', 'pbp': 'psx', 'chd': 'psx',
     'vb': 'vb', 'vboy': 'vb',
@@ -52,7 +238,6 @@ FAR.EMULATOR_EXT_TO_CORE = {
 FAR._getEmulatorCore = function(item) {
     if (!item || item.isFolder) return null;
     const ext = (item.name.split('.').pop() || '').toLowerCase();
-    // Убрана строка: if (ext === 'nes') return null;
     return FAR.EMULATOR_EXT_TO_CORE[ext] || null;
 };
 
@@ -62,6 +247,7 @@ FAR.isEmulatorFile = function(item) {
 
 FAR._loadEmulatorLoader = function() {
     if (FAR._ejsLibraryLoaded && window.EmulatorJS) {
+        try { FAR._patchEmulatorJSResize(); } catch (e) {}
         return Promise.resolve();
     }
     if (FAR._ejsLoaderPromise) {
@@ -80,6 +266,7 @@ FAR._loadEmulatorLoader = function() {
         const poll = function() {
             if (typeof window.EmulatorJS === 'function') {
                 FAR._ejsLibraryLoaded = true;
+                try { FAR._patchEmulatorJSResize(); } catch (e) {}
                 console.log('[EmulatorJS] loader.js выполнен, window.EmulatorJS доступен');
                 resolve();
                 return;
@@ -119,10 +306,14 @@ FAR.openEmulatorViewer = async function (item, side) {
         return;
     }
 
+    // Если открыто окно WM — запускаем там
+    if (typeof FAR.WM !== 'undefined' && FAR.WM.state && FAR.WM.state.active) {
+        return FAR.WM.openApp('emulator', { props: { file: item, side: side } });
+    }
+
     try { FAR.closeViewer(); } catch (e) {}
     try { FAR.closePanoramaViewer(); } catch (e) {}
     try { if (typeof FAR.closeJsdosViewer === 'function') FAR.closeJsdosViewer(); } catch (e) {}
-    // Убрано закрытие NES-модалки, так как она больше не используется
 
     FAR._emulatorCurrentItem = item;
     FAR._emulatorCurrentSide = side;
@@ -172,19 +363,23 @@ FAR.openEmulatorViewer = async function (item, side) {
         return;
     }
 
-    window.EJS_player        = '#emulatorRoot';
-    window.EJS_core          = core;
-    window.EJS_gameUrl       = blobUrl;
-    window.EJS_gameName      = item.name;
-    window.EJS_pathtodata    = 'lib/js-emulator/';
-    window.EJS_color         = '#89b4fa';
-    window.EJS_startOnLoaded = true;
+    // ⚠ ВАЖНО: НЕ присваиваем window.EJS_player / EJS_core / EJS_gameUrl /
+    //   EJS_gameName / EJS_pathtodata / EJS_color / EJS_startOnLoaded.
+    //   Всё передаётся в config-объект при создании инстанса.
+    //
+    //   Эти глобалы могут читать WM-окна EmulatorJS, и их перезапись
+    //   сломала бы параллельный запуск (два окна с играми).
 
     FAR._emulatorSuppressEnter();
 
     try {
-        await FAR._runEmulator(root, blobUrl);
-        FAR._emulatorInstance = window.EJS_emulator || null;
+        await FAR._runEmulator(root, blobUrl, {
+            core: core,
+            gameName: item.name,
+            color: '#89b4fa',
+            startOnLoad: true
+        });
+        FAR._emulatorInstance = FAR._emulatorInstance || null;
         loading.classList.add('hidden');
         FAR.setStatus('🕹️ EmulatorJS: ' + item.name + ' (' + core + ')');
         FAR.toast('Игра запущена: ' + core, 'success');
@@ -200,45 +395,23 @@ FAR.openEmulatorViewer = async function (item, side) {
     }
 };
 
-FAR._runEmulator = async function(rootContainer, blobUrl) {
+/**
+ * Запуск EmulatorJS.
+ *
+ * ⚠ Упрощено (в сравнении с P2):
+ *   • Удалена _waitForEjsEmulator — она ждала window.EJS_emulator,
+ *     который мы больше НЕ выставляем.
+ *   • Всегда создаём инстанс через new EmulatorJS(selector, config) —
+ *     это стандартный API EmulatorJS 4.x.
+ *   • После _loadEmulatorLoader() window.EmulatorJS уже определён —
+ *     никакого polling для «появления инстанса» не нужно.
+ */
+FAR._runEmulator = async function(rootContainer, blobUrl, meta) {
     if (!FAR._ejsLibraryLoaded) {
         await FAR._loadEmulatorLoader();
-        await FAR._waitForEjsEmulator(blobUrl);
-        return;
     }
-
     return new Promise(function(resolve, reject) {
-        FAR._createEmulatorInstance(rootContainer, resolve, reject);
-    });
-};
-
-FAR._waitForEjsEmulator = function(expectedUrl) {
-    return new Promise(function(resolve, reject) {
-        let elapsed = 0;
-        const STEP = 50;
-        const TIMEOUT = 30000;
-
-        const check = function() {
-            const emu = window.EJS_emulator;
-            if (emu) {
-                try {
-                    if (emu.config && emu.config.gameUrl === expectedUrl) {
-                        resolve();
-                        return;
-                    }
-                } catch (e) { /* ignore */ }
-                resolve();
-                return;
-            }
-            elapsed += STEP;
-            if (elapsed >= TIMEOUT) {
-                reject(new Error('loader.js не создал window.EJS_emulator за ' + TIMEOUT + ' мс'));
-                return;
-            }
-            setTimeout(check, STEP);
-        };
-
-        setTimeout(check, STEP);
+        FAR._createEmulatorInstance(rootContainer, blobUrl, meta, resolve, reject);
     });
 };
 
@@ -266,66 +439,66 @@ FAR._emulatorFocus = function(root) {
     } catch (e) { /* ignore */ }
 };
 
-FAR._createEmulatorInstance = function(rootContainer, resolve, reject) {
+FAR._createEmulatorInstance = function(rootContainer, blobUrl, meta, resolve, reject) {
     try {
+        // Патчим EmulatorJS.prototype.handleResize ДО создания инстанса
+        try { FAR._patchEmulatorJSResize(); } catch (e) {}
+
         const playerSelector = '#' + (rootContainer && rootContainer.id ? rootContainer.id : 'emulatorRoot');
 
         const config = {
-            gameUrl:        window.EJS_gameUrl,
-            dataPath:       window.EJS_pathtodata,
-            system:         window.EJS_core,
-            biosUrl:        window.EJS_biosUrl,
-            gameName:       window.EJS_gameName || window.EJS_gameUrl,
-            color:          window.EJS_color,
-            adUrl:          window.EJS_AdUrl,
-            adMode:         window.EJS_AdMode,
-            adTimer:        window.EJS_AdTimer,
-            adSize:         window.EJS_AdSize,
-            alignStartButton: window.EJS_alignStartButton,
-            VirtualGamepadSettings: window.EJS_VirtualGamepadSettings,
-            buttonOpts:     window.EJS_Buttons,
-            volume:         window.EJS_volume,
-            defaultControllers: window.EJS_defaultControls,
-            startOnLoad:    window.EJS_startOnLoaded,
-            fullscreenOnLoad: window.EJS_fullscreenOnLoaded,
-            filePaths:      window.EJS_paths,
-            loadState:      window.EJS_loadStateURL,
-            cacheLimit:     window.EJS_CacheLimit,
-            cheats:         window.EJS_cheats,
-            defaultOptions: window.EJS_defaultOptions,
-            gamePatchUrl:   window.EJS_gamePatchUrl,
-            gameParentUrl:  window.EJS_gameParentUrl,
-            netplayUrl:     window.EJS_netplayServer,
-            gameId:         window.EJS_gameID,
-            backgroundImg:  window.EJS_backgroundImage,
-            backgroundBlur: window.EJS_backgroundBlur,
-            backgroundColor: window.EJS_backgroundColor,
-            controlScheme:  window.EJS_controlScheme,
-            threads:        window.EJS_threads,
-            disableCue:     window.EJS_disableCue,
-            startBtnName:   window.EJS_startButtonName,
-            softLoad:       window.EJS_softLoad,
-            capture:        window.EJS_screenCapture,
-            externalFiles:  window.EJS_externalFiles,
-            dontExtractBIOS: window.EJS_dontExtractBIOS,
-            disableDatabases: window.EJS_disableDatabases,
-            disableLocalStorage: window.EJS_disableLocalStorage,
-            forceLegacyCores: window.EJS_forceLegacyCores,
-            noAutoFocus:    window.EJS_noAutoFocus,
-            videoRotation:  window.EJS_videoRotation,
-            hideSettings:   window.EJS_hideSettings,
-            shaders:        Object.assign({}, window.EJS_SHADERS, window.EJS_shaders || {}),
-            language:       window.EJS_language,
-            langJson:       window._farEjsLangJson || null
+            gameUrl:        blobUrl,
+            dataPath:       'lib/js-emulator/',
+            system:         meta && meta.core ? meta.core : window.EJS_core,
+            biosUrl:        undefined,
+            gameName:       (meta && meta.gameName) || 'ROM',
+            color:          (meta && meta.color) || '#89b4fa',
+            startOnLoad:    meta && meta.startOnLoad !== undefined ? meta.startOnLoad : true,
+            // Прочие опции — дефолты EmulatorJS 4.x.
+            // Не передаём window.EJS_* — только то, что нужно этому инстансу.
+            noAutoFocus:    true
         };
 
-        window.EJS_emulator = new window.EmulatorJS(playerSelector, config);
+        // ⚠ КЛЮЧЕВОЕ: НЕ window.EJS_emulator = new EmulatorJS(...).
+        //    Иначе второй инстанс перезапишет первый, и первый
+        //    «потеряется» — его ресурсы никогда не будут остановлены.
+        const emu = new window.EmulatorJS(playerSelector, config);
+        FAR._emulatorInstance = emu;
+
+        // Патч на случай, если handleResize привязан как own-property
+        try { FAR._patchEmulatorJSInstanceResize(emu); } catch (e) {}
+
+        // Сохраняем AudioContext именно этого инстанса (для модалки —
+        // в FAR._emuAudioContexts; для WM — в emu._farAudioContexts).
+        // Так закрытие одного эмулятора не затронет другой.
+        try {
+            setTimeout(function() {
+                try {
+                    if (!emu) return;
+                    const c =
+                        (emu.Module && emu.Module.AL && emu.Module.AL.currentCtx &&
+                            emu.Module.AL.currentCtx.audioCtx) ||
+                        (emu.Module && emu.Module.audioContext) ||
+                        (emu.AudioContext) ||
+                        (emu.audioContext) ||
+                        null;
+                    if (c) {
+                        // Локальный массив (WM-стиль)
+                        if (!Array.isArray(emu._farAudioContexts)) emu._farAudioContexts = [];
+                        if (emu._farAudioContexts.indexOf(c) === -1) emu._farAudioContexts.push(c);
+                        // Модальный (для _hardStopEmulatorJS)
+                        if (!Array.isArray(FAR._emuAudioContexts)) FAR._emuAudioContexts = [];
+                        if (FAR._emuAudioContexts.indexOf(c) === -1) FAR._emuAudioContexts.push(c);
+                    }
+                } catch (e) { /* ignore */ }
+            }, 100);
+        } catch (e) { /* ignore */ }
 
         if (typeof FAR._emuStateOnSave === 'function') {
             try {
-                window.EJS_emulator.on('saveState', FAR._emuStateOnSave);
-                window.EJS_emulator.on('loadState', FAR._emuStateOnLoad);
-                window.EJS_emulator._farStateHooksAttached = true;
+                emu.on('saveState', FAR._emuStateOnSave);
+                emu.on('loadState', FAR._emuStateOnLoad);
+                emu._farStateHooksAttached = true;
                 console.log('[EmuState] хуки привязаны к новому инстансу EmulatorJS');
             } catch (e) {
                 console.warn('[EmuState] attach failed:', e);
@@ -360,40 +533,29 @@ FAR._destroyEmulator = function() {
         FAR.VirtualGamepad.unmount(root);
     }
 
-    const emu = window.EJS_emulator;
+    // ⚠ НЕ используем window.EJS_emulator (его может выставить WM).
+    //    Только FAR._emulatorInstance — инстанс, принадлежащий модалке.
+    const emu = FAR._emulatorInstance;
 
     if (emu) {
-        try {
-            if (emu.Module && emu.Module.AL && emu.Module.AL.currentCtx &&
-                emu.Module.AL.currentCtx.audioCtx) {
-                try { emu.Module.AL.currentCtx.audioCtx.close(); } catch(e) {}
-            }
-        } catch (e) {}
-
-        try {
-            if (emu.gameManager && typeof emu.gameManager.toggleMainLoop === 'function') {
-                emu.gameManager.toggleMainLoop(0);
-            }
-        } catch (e) {}
-        try {
-            if (emu.Module && typeof emu.Module.pauseMainLoop === 'function') {
-                emu.Module.pauseMainLoop();
-            }
-        } catch (e) {}
-
-        try { if (typeof emu.pause === 'function') emu.pause(true); } catch (e) {}
-        try { if (typeof emu.destroy === 'function') emu.destroy(); } catch (e) {}
-
-        try {
-            if (emu.Module && typeof emu.Module.abort === 'function') {
-                emu.Module.abort();
-            }
-        } catch (e) {}
-
-        if (window.EJS_emulator === emu) {
-            try { window.EJS_emulator = null; } catch (e) {}
+        try { FAR._hardStopEmulatorJS(emu); } catch (e) {
+            console.warn('[emu destroy] _hardStopEmulatorJS:', e);
         }
     }
+
+    // Дополнительно: закрыть сохранённые AudioContext модалки
+    // (FAR._emuAudioContexts — только модальные; WM-окна их не
+    //  используют, у них emu._farAudioContexts).
+    try {
+        if (Array.isArray(FAR._emuAudioContexts)) {
+            for (const c of FAR._emuAudioContexts) {
+                try {
+                    if (c && typeof c.close === 'function' && c.state !== 'closed') c.close();
+                } catch (e) {}
+            }
+            FAR._emuAudioContexts = [];
+        }
+    } catch (e) {}
 
     if (FAR._emulatorKeyHandler) {
         try {
@@ -449,19 +611,39 @@ FAR.downloadCurrentEmulator = async function() {
     }
 };
 
-FAR.closeEmulatorViewer = function() {
+/**
+ * Закрывает модалку эмулятора и ПОЛНОСТЬЮ выгружает игру из памяти.
+ *
+ * ⚠ Работает ТОЧЕЧНО по FAR._emulatorInstance — WM-окна
+ *   EmulatorJS (win.props._emulatorInstance) НЕ затрагиваются.
+ */
+FAR.closeEmulatorViewer = function () {
     const modal = document.getElementById('emulatorViewerModal');
     if (modal) modal.classList.add('hidden');
 
-    FAR._destroyEmulator();
+    // === 1. Жёстко останавливаем именно модальный EmulatorJS ===
+    try { FAR._destroyEmulator(); } catch (e) {
+        console.warn('[closeEmulatorViewer] _destroyEmulator:', e);
+    }
 
-    FAR._emulatorBlobUrls.forEach(function(u) {
-        try { URL.revokeObjectURL(u); } catch (e) {}
-    });
-    FAR._emulatorBlobUrls = [];
+    // === 2. Страховка: если что-то осталось в FAR._emulatorInstance ===
+    //    (не трогаем window.EJS_emulator — его может выставить WM!)
+    try { if (FAR._emulatorInstance) FAR._hardStopEmulatorJS(FAR._emulatorInstance); } catch (e) {}
+    try { FAR._emulatorInstance = null; } catch (e) {}
 
+    // === 3. Сбрасываем контекст файла ===
     FAR._emulatorCurrentItem = null;
     FAR._emulatorCurrentSide = null;
 
-    try { document.body.focus(); } catch (e) {}
+    // === 4. Обновляем кнопки навигации ◀ / ▶ ===
+    if (typeof FAR._viewerUpdateNavButtons === 'function') {
+        try { FAR._viewerUpdateNavButtons(); } catch (e) {}
+    }
+
+    // === 5. Снимаем фокус ===
+    try {
+        if (document.activeElement && document.activeElement !== document.body) {
+            document.activeElement.blur();
+        }
+    } catch (e) {}
 };
