@@ -105,6 +105,21 @@
         "admin"
       ],
       "quota": -1
+    },
+    {
+      "name": "Desktop",
+      "physical": "\/storage\/emulated\/0\/FileServerAndroid\/Desktop",
+      "type": "folder",
+      "access": [
+        "read",
+        "write",
+        "delete"
+      ],
+      "anonymous": false,
+      "users": [
+        "admin"
+      ],
+      "quota": -1
     }
   ]
 }
