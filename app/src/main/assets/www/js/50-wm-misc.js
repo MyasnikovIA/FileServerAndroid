@@ -148,8 +148,6 @@ FAR.WM._mountConnectionUI = function (win) {
     };
 };
 
-FAR.WM._mountGamepadSetupUI = function (win) { FAR.WM._mountNotice(win, '🎮', 'Настройка джойстика доступна в классическом режиме (кнопка 🎮 в тулбаре).'); };
-
 FAR.WM._mountDebugUI = async function (win) {
     win.bodyEl.innerHTML = '<div style="padding:20px;background:#1e1e2e;color:#cdd6f4;height:100%;box-sizing:border-box;overflow:auto;"><pre data-role="out" style="white-space:pre-wrap;font-size:12px;">Загрузка…</pre></div>';
     const pre = win.bodyEl.querySelector('[data-role="out"]');

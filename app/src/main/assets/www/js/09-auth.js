@@ -70,10 +70,6 @@ FAR.onAuthButton = function () {
     // ── НЕ очищаем saved-window-state: пользователь должен
     //    вернуться к тому же рабочему столу после повторного входа.
 
-    if (typeof FAR.WM !== 'undefined' && typeof FAR.WM.clearMode === 'function') {
-        try { FAR.WM.clearMode(); } catch (e) { /* ignore */ }
-    }
-
     FAR.consoleEnabled = false;
     if (typeof FAR.WM !== 'undefined' && typeof FAR.WM.unregisterConsoleApp === 'function') {
         try { FAR.WM.unregisterConsoleApp(); } catch (e) {}

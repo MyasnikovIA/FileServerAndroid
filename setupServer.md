@@ -481,7 +481,7 @@ WM-приложение **«Смена пароля»** (`65-change-password.js`
 
 Раздавай ссылки вида `http://<ip>:8080/api/public/dist/app-release.apk` — клиенты скачают без логина.
 
-### 5.4. «Две панели FAR с разными правами»
+### 5.4. Два shares с разными правами
 
 ```jsonc
 "shares": [
@@ -827,4 +827,3 @@ curl -b jar.txt 'http://<ip>:8080/api/list?path=Alice'
 - Смена `http.port`, `http.host`, `https.*`, `web` — **только перезапуском сервиса** (`am force-stop` + `am start`).
 - Сессии и задачи копирования при горячей перезагрузке **не прерываются**.
 - После внутренних сохранений (`POST /api/autostart`, `POST /api/change-password`) — пауза 3 секунды (`noteInternalConfigSave()`), чтобы watcher не пересоздавал `auth`/`quota` зря.
-
