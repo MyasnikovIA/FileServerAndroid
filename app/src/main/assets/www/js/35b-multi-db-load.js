@@ -87,7 +87,7 @@ FAR.reloadPanel = async function (side) {
 // 2. Чтение тела файла из БД конкретной стороны
 // ============================================================
 //
-// ВАЖНО: PouchDB.getAttachment может вернуть:
+// ВАЖНО: FsClient.getAttachment может вернуть:
 //   • Blob (если браузер поддерживает Blob и опция binary:true)
 //   • ArrayBuffer
 //   • base64-строку (если Blob недоступен или binary не передан)
@@ -95,7 +95,7 @@ FAR.reloadPanel = async function (side) {
 // Ниже — универсальный декодер.
 
 /**
- * Приводит вложение, полученное из PouchDB, к Uint8Array.
+ * Приводит вложение, полученное из FileServer, к Uint8Array.
  * @param {Blob|ArrayBuffer|string} att
  * @param {string} label — для сообщения об ошибке
  * @returns {Uint8Array}

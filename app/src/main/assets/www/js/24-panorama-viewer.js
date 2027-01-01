@@ -72,6 +72,19 @@ FAR._findPanoramaJson = async function(item, side) {
     side = side || FAR._panoCurrentSide || FAR.activePanel;
 
     if (!item) return null;
+
+    // Внешняя панорама — JSON лежит рядом с изображением.
+    if (item._externalUrl) {
+        const jsonUrl = FAR._panoJsonUrlFromImageUrl(item._externalUrl);
+        try {
+            const res = await fetch(jsonUrl, { cache: 'no-store' });
+            if (res.ok) return await res.json();
+        } catch (e) {
+            console.warn('[pano] внешний JSON недоступен (CORS?):', jsonUrl, e);
+        }
+        return null;
+    }
+
     if (typeof FAR._ensureItemName === 'function') {
         FAR._ensureItemName(item);
     }
@@ -96,6 +109,19 @@ FAR._findPanoramaJson = async function(item, side) {
         }
     }
 
+    // JSON может лежать в другой папке (после перехода по хотспоту
+    // fileIndex панели уже не содержит его) — читаем документ напрямую.
+    try {
+        const jsonDoc = await FAR._readDocByPathFromSide(side, jsonPath);
+        if (jsonDoc && !jsonDoc.isFolder) {
+            const { data } = await FAR.readFileBodyFromSide(side, jsonDoc);
+            const text = new TextDecoder('utf-8').decode(data);
+            return JSON.parse(text);
+        }
+    } catch (e) {
+        console.warn('[pano] JSON по пути не загружен:', jsonPath, e);
+    }
+
     try {
         const url = FAR._panoCurrentUrl && FAR._panoCurrentUrl.startsWith('http')
             ? FAR._panoCurrentUrl.replace(/\.[^/.]+$/, '') + '.json'
@@ -116,7 +142,7 @@ FAR._findPanoramaJson = async function(item, side) {
  * panorama_url (или он пустой). Поэтому «битые» хотспоты мы
  * отбрасываем здесь.
  */
-FAR._jsonToPannellumHotspots = function(jsonData, basePath, fallbackImageUrl) {
+FAR._jsonToPannellumHotspots = function(jsonData, basePath, fallbackImageUrl, baseUrl) {
     const result = [];
     if (!jsonData || !Array.isArray(jsonData.hotSpots)) return result;
 
@@ -131,18 +157,12 @@ FAR._jsonToPannellumHotspots = function(jsonData, basePath, fallbackImageUrl) {
             type = 'scene';
         }
 
-        let relUrl = hs.panorama_url || '';
-        let fullUrl = relUrl;
-
-        if (relUrl && !/^https?:\/\//i.test(relUrl)) {
-            const cleanBase = (basePath || '').replace(/\/+$/, '');
-            const cleanRel = relUrl.replace(/^\/+/, '');
-            fullUrl = cleanBase ? cleanBase + '/' + cleanRel : cleanRel;
-        }
+        const rawUrl = String(hs.panorama_url || '').replace(/\\/g, '/').trim();
+        const rawDbPath = String(hs.dbPath || '').replace(/\\/g, '/').trim();
 
         if (type === 'scene') {
-            const hasUrl = !!(fullUrl && String(fullUrl).trim());
-            const hasDb  = !!(src === 'db' && hs.dbPath && String(hs.dbPath).trim());
+            const hasUrl = !!rawUrl;
+            const hasDb  = !!(src === 'db' && rawDbPath);
             if (!hasUrl && !hasDb) {
                 console.warn('[_jsonToPannellumHotspots] отбрасываю scene без источника:',
                     hs.name || hs.text || hs.id);
@@ -155,13 +175,18 @@ FAR._jsonToPannellumHotspots = function(jsonData, basePath, fallbackImageUrl) {
             yaw: Number(hs.yaw) || 0,
             type: type,
             text: hs.text || hs.name || 'Переход',
-            panorama_url: fullUrl,
-            relativePath: relUrl,
+            // ВАЖНО: оставляем исходное значение. Резолвинг
+            // (относительно текущего каталога, корня БД, внешнего URL)
+            // выполняется в _panoResolveHotspot при переходе.
+            panorama_url: rawUrl,
+            relativePath: rawUrl,
             point_pitch: Number(hs.targetPitch) || 0,
             point_yaw: Number(hs.targetYaw) || 0,
             targetHfov: Number(hs.targetHfov) || 100,
             source: src,
-            dbPath: hs.dbPath || '',
+            dbPath: rawDbPath,
+            _basePath: basePath || '',
+            _baseUrl: baseUrl || '',
             id: hs.id
         });
     });
@@ -216,6 +241,7 @@ FAR.openPanoramaViewer = async function(item, side) {
 
     FAR._panoCurrentItem = item;
     FAR._panoCurrentSide = side;
+    FAR._panoCurrentExternalUrl = null;
     FAR._panoBlobUrls.forEach(function(u) { try { URL.revokeObjectURL(u); } catch (e) {} });
     FAR._panoBlobUrls = [];
     FAR._panoCurrentHotspots = [];
@@ -324,8 +350,28 @@ FAR._onPanoramaHotspotClick = async function(hs) {
     loading.classList.remove('hidden');
 
     try {
+        // Резолвим цель хотспота: относительный путь (текущий каталог /
+        // корень БД), абсолютный путь БД или внешний URL.
+        const resolved = await FAR._panoResolveHotspot(hs, { side: side });
+        if (!resolved) {
+            throw new Error('Целевая панорама не найдена: ' +
+                (hs.dbPath || hs.panorama_url || '(пусто)'));
+        }
+        if (resolved.kind === 'url') {
+            await FAR._panoOpenExternalInModal(resolved.url, hs, side);
+            return;
+        }
+
+        // Приводим хотспот к абсолютному пути в БД, чтобы дальнейшая
+        // (совместимая) логика ниже работала и для относительных путей.
+        hs = Object.assign({}, hs, {
+            source: 'db',
+            dbPath: resolved.path,
+            panorama_url: resolved.path
+        });
+
         // ============================================================
-        // ВАРИАНТ 1: источник — PouchDB
+        // ВАРИАНТ 1: источник — FileServer
         // ============================================================
         if (hs.source === 'db' && hs.dbPath) {
             loadingText.textContent = 'Загрузка из БД: ' + hs.dbPath;
@@ -339,6 +385,7 @@ FAR._onPanoramaHotspotClick = async function(hs) {
             }
 
             FAR._panoCurrentItem = item;
+            FAR._panoCurrentExternalUrl = null;
             FAR._panoCurrentHotspots = [];
 
             const { data, contentType } = await FAR.readFileBodyFromSide(side, item);
@@ -348,7 +395,10 @@ FAR._onPanoramaHotspotClick = async function(hs) {
             FAR._panoCurrentUrl = url;
 
             const jsonData = await FAR._findPanoramaJson(item, side);
-            const hotspots = FAR._jsonToPannellumHotspots(jsonData, '', url);
+            const targetDir = item.path && item.path.includes('/')
+                ? item.path.substring(0, item.path.lastIndexOf('/'))
+                : '';
+            const hotspots = FAR._jsonToPannellumHotspots(jsonData, targetDir, url);
             FAR._panoCurrentHotspots = jsonData && Array.isArray(jsonData.hotSpots)
                 ? jsonData.hotSpots.slice()
                 : [];
@@ -439,6 +489,7 @@ FAR._onPanoramaHotspotClick = async function(hs) {
         }
 
         FAR._panoCurrentItem = targetItem;
+        FAR._panoCurrentExternalUrl = null;
         FAR._panoCurrentHotspots = [];
 
         const { data, contentType } = await FAR.readFileBodyFromSide(side, targetItem);
@@ -448,7 +499,10 @@ FAR._onPanoramaHotspotClick = async function(hs) {
         FAR._panoCurrentUrl = url;
 
         const jsonData = await FAR._findPanoramaJson(targetItem, side);
-        const hotspots = FAR._jsonToPannellumHotspots(jsonData, '', url);
+        const targetDir = targetItem.path && targetItem.path.includes('/')
+            ? targetItem.path.substring(0, targetItem.path.lastIndexOf('/'))
+            : '';
+        const hotspots = FAR._jsonToPannellumHotspots(jsonData, targetDir, url);
         FAR._panoCurrentHotspots = jsonData && Array.isArray(jsonData.hotSpots)
             ? jsonData.hotSpots.slice()
             : [];
@@ -500,6 +554,71 @@ FAR._onPanoramaHotspotClick = async function(hs) {
     }
 };
 
+
+/**
+ * Открывает внешнюю панораму по URL (http/https, protocol-relative
+ * или data/blob) в модальном просмотрщике. JSON хотспотов ищется
+ * рядом с изображением по URL (по возможности).
+ */
+FAR._panoOpenExternalInModal = async function(url, hs, side) {
+    const loading = document.getElementById('panoramaLoading');
+    const loadingText = document.getElementById('panoramaLoadingText');
+    const pseudo = FAR._panoMakeExternalItem(url);
+    const absUrl = pseudo._externalUrl || String(url);
+
+    FAR._panoCurrentItem = pseudo;
+    FAR._panoCurrentSide = side || FAR.activePanel;
+    FAR._panoCurrentUrl = absUrl;
+    FAR._panoCurrentExternalUrl = absUrl;
+    FAR._panoCurrentHotspots = [];
+
+    if (loading) loading.classList.remove('hidden');
+    if (loadingText) loadingText.textContent = 'Загрузка внешней панорамы…';
+
+    document.getElementById('panoramaViewerTitle').textContent = '🌐 ' + pseudo.name;
+    const infoEl = document.getElementById('panoramaViewerInfo');
+    if (infoEl) infoEl.textContent = absUrl;
+
+    if (FAR._panoViewer) {
+        try { FAR._panoViewer.destroy(); } catch (e) {}
+        FAR._panoViewer = null;
+    }
+    const canvasEl = document.getElementById('panoramaCanvas');
+    if (canvasEl) canvasEl.innerHTML = '';
+
+    const jsonData = await FAR._findPanoramaJson(pseudo, side);
+    FAR._panoCurrentHotspots = jsonData && Array.isArray(jsonData.hotSpots)
+        ? jsonData.hotSpots.slice()
+        : [];
+
+    const baseUrl = FAR._panoDirUrl(absUrl);
+    const hotspots = FAR._jsonToPannellumHotspots(jsonData, '', null, baseUrl);
+    const pitch = hs && hs.point_pitch !== undefined ? hs.point_pitch
+        : (jsonData && jsonData.pitchCam !== undefined ? jsonData.pitchCam : 0);
+    const yaw = hs && hs.point_yaw !== undefined ? hs.point_yaw
+        : (jsonData && jsonData.yawCam !== undefined ? jsonData.yawCam : 0);
+
+    const config = FAR._buildPannellumConfig({
+        panorama: absUrl,
+        pitch: pitch,
+        yaw: yaw,
+        hotSpots: hotspots
+    });
+
+    FAR._panoViewer = window.pannellum.viewer('panoramaCanvas', config);
+    FAR._panoViewer.on('load', function() {
+        if (loading) loading.classList.add('hidden');
+        FAR.setStatus('🌐 Внешняя панорама: ' + pseudo.name);
+        setTimeout(function() {
+            FAR._panoAttachHotspotInterceptors();
+            FAR._panoAttachDblClickHandler();
+        }, 50);
+    });
+    FAR._panoViewer.on('error', function(msg) {
+        if (loading) loading.classList.add('hidden');
+        FAR.toast('Ошибка панорамы: ' + msg, 'error');
+    });
+};
 
 FAR.closePanoramaViewer = function() {
     const modal = document.getElementById('panoramaViewerModal');
@@ -637,6 +756,10 @@ FAR._panoAttachHotspotInterceptors = function() {
 FAR._panoHandleDblClick = function(coords) {
     if (!coords) return;
     if (!FAR._panoCurrentItem) return;
+    if (FAR._panoCurrentItem._externalUrl) {
+        FAR.toast('Редактирование внешней панорамы недоступно', 'warning');
+        return;
+    }
 
     const pitch = parseFloat(coords.pitch) || 0;
     const yaw = parseFloat(coords.yaw) || 0;

@@ -239,10 +239,15 @@ FAR.WM._mountPanoramaEditor = async function (win, props) {
     };
 
     $('wmPeBrowse').onclick = async function() {
+        const currentItem = FAR.WM.PanoEditorState.item;
+        const startPath = currentItem && currentItem.path
+            ? FAR._panoDirOf(currentItem.path)
+            : '';
         const picked = await FAR.WM.openFileDialog({
             parentId: win.id,
             title: 'Выберите панораму',
-            side: side
+            side: side,
+            startPath: startPath
         });
         if (picked) {
             els.dbPathEl.value = '/' + FAR.normPath(picked.path);
@@ -334,8 +339,20 @@ FAR.WM._peSaveHotspot = async function(win, els, keepEditing) {
 
     if (dbPath) {
         source = 'db';
-        finalDbPath = dbPath.startsWith('/') ? dbPath : '/' + dbPath;
-        panoramaUrl = finalDbPath.replace(/^\/+/, '');
+        const curDir = item && item.path ? FAR._panoDirOf(item.path) : '';
+        const sideForDb = FAR.WM.PanoEditorState.side || FAR.activePanel;
+        let dbAbs;
+        if (dbPath.startsWith('/')) {
+            dbAbs = FAR._panoNormalizeFsPath(dbPath);
+        } else {
+            const resolved = await FAR._panoResolveDbItem(dbPath, curDir, sideForDb);
+            dbAbs = resolved
+                ? resolved.path
+                : FAR._panoNormalizeFsPath((curDir ? curDir + '/' : '') + dbPath);
+        }
+        finalDbPath = '/' + FAR._panoNormalizeFsPath(dbAbs);
+        // Относительно текущей панорамы — для переноса тура в Pano360.
+        panoramaUrl = FAR._panoRelativePath(curDir, dbAbs) || FAR._panoNormalizeFsPath(dbAbs);
     } else {
         source = 'url';
         panoramaUrl = url;
@@ -430,6 +447,7 @@ FAR.WM._peSaveJsonToDb = async function() {
     const jsonPath = currentBase + '.json';
 
     const jsonData = {
+        panorama: item.name,
         pitchCam: 0,
         yawCam: 0,
         hotSpots: state.hotspots.map(function(h) {
@@ -637,14 +655,20 @@ FAR.WM._peLoadPreview = async function(win, els) {
     try {
         let imageUrl = '';
         let itemForTarget = null;
+        const cur = state.item;
+        const basePath = cur && !cur._externalUrl ? FAR._panoDirOf(cur.path || '') : '';
+        const baseUrl = cur && cur._externalUrl ? cur._externalUrl : '';
+        const resolved = await FAR._panoResolveHotspot({
+            source: dbPath ? 'db' : 'url',
+            dbPath: dbPath,
+            panorama_url: dbPath ? '' : url
+        }, { side: side, basePath: basePath, baseUrl: baseUrl });
+        if (!resolved) {
+            throw new Error('Файл не найден: ' + (dbPath || url));
+        }
 
-        if (dbPath) {
-            const norm = FAR.normPath(dbPath);
-            itemForTarget = await FAR._findDbImageByPath(norm, side);
-            if (!itemForTarget) {
-                throw new Error('Файл не найден в БД: ' + dbPath);
-            }
-
+        if (resolved.kind === 'db') {
+            itemForTarget = resolved.item;
             const r = await FAR.readFileBodyFromSide(side, itemForTarget);
             const blob = new Blob([r.data], { type: r.contentType || 'image/jpeg' });
             imageUrl = URL.createObjectURL(blob);
@@ -652,8 +676,8 @@ FAR.WM._peLoadPreview = async function(win, els) {
             state.previewItem = itemForTarget;
             els.previewInfo.textContent = itemForTarget.path;
         } else {
-            imageUrl = url;
-            els.previewInfo.textContent = url;
+            imageUrl = resolved.url;
+            els.previewInfo.textContent = resolved.url;
         }
 
         // Ждём размеров контейнера

@@ -160,7 +160,7 @@ FAR.clearSideConnFromLS = function (side) {
  *   1) conn текущего контекста стороны (если side задан)
  *   2) LS этой стороны
  *   3) глобальный LS (filebd_conn)
- *   4) дефолт (хост:5984 / FileBD)
+ *   4) дефолт (FileServer, тип "filesystem")
  */
 FAR.getConnDefaultsForSide = function (side, forceType) {
     // 1. Текущий контекст панели
@@ -170,14 +170,14 @@ FAR.getConnDefaultsForSide = function (side, forceType) {
     // 2. LS панели
     if (side) {
         const s = FAR.loadSideConnFromLS(side);
-        if (s && (!forceType || (s.type || 'couchdb') === forceType)) return s;
+        if (s && (!forceType || (s.type || 'filesystem') === forceType)) return s;
     }
     // 3. Глобальный LS
     const g = FAR.loadConnFromLS();
-    if (g && (!forceType || (g.type || 'couchdb') === forceType)) return g;
+    if (g && (!forceType || (g.type || 'filesystem') === forceType)) return g;
     // 4. Дефолт
     return FAR.getDefaultConnForType
-        ? FAR.getDefaultConnForType(forceType || 'couchdb')
+        ? FAR.getDefaultConnForType(forceType || 'filesystem')
         : FAR.getDefaultConn();
 };
 

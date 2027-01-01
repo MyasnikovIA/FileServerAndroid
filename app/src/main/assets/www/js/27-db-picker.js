@@ -77,8 +77,10 @@ FAR._dbPickerSaveState = function() {
  * Открывает модалку выбора файла.
  * @param {Function} [onConfirm] — callback(path), вызывается при выборе
  * @param {string}   [side]      — панель, из БД которой брать файлы
+ * @param {Object}   [opts]      — { startPath } — стартовый каталог
  */
-FAR.openDbPicker = function(onConfirm, side) {
+FAR.openDbPicker = function(onConfirm, side, opts) {
+    opts = opts || {};
     if (!FAR.ensureDb()) return;
 
     FAR.dbPickerState.side = side || FAR.activePanel;
@@ -88,7 +90,8 @@ FAR.openDbPicker = function(onConfirm, side) {
     FAR.dbPickerState._bound || FAR._dbPickerBindOnce();
 
     const saved = FAR._dbPickerLoadState();
-    FAR.dbPickerState.currentPath = saved.path || '/';
+    const startPath = opts.startPath ? FAR.normPath(opts.startPath) : (saved.path || '');
+    FAR.dbPickerState.currentPath = startPath ? '/' + startPath : '/';
     FAR.dbPickerState.cursorIdx = 0;
     FAR.dbPickerState.anchorIdx = 0;
 
@@ -101,7 +104,7 @@ FAR.openDbPicker = function(onConfirm, side) {
     FAR._dbPickerClearPreview();
 
     FAR._dbPickerLoadDir(FAR.dbPickerState.currentPath).then(function () {
-        FAR._dbPickerRestoreCursor(saved.file);
+        FAR._dbPickerRestoreCursor(opts.startPath ? '' : saved.file);
     });
 
     setTimeout(function() {

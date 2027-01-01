@@ -195,7 +195,10 @@ FAR.WM._mountNotice = function (win, icon, text) {
 };
 
 FAR.WM._mountFileDialogAsApp = async function (win, props) {
-    await FAR.WM._mountFileDialog(win, props.side || FAR.activePanel, {});
+    await FAR.WM._mountFileDialog(win, props.side || FAR.activePanel, {
+        filter: props.filter || null,
+        startPath: props.startPath || ''
+    });
 };
 
 FAR.WM._installOpenFileWrapper = function () {

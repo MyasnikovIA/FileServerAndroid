@@ -15,7 +15,7 @@ FAR.WM.openFileDialog = function (opts) {
             title: opts.title || 'Выбор файла из БД',
             icon: '🗂️', width: 1000, height: 620, appId: 'dbpick',
             modal: !!opts.parentId, parentId: opts.parentId || null,
-            props: { side: side, filter: opts.filter || null },
+            props: { side: side, filter: opts.filter || null, startPath: opts.startPath || '' },
             onClose: function () { done(null); }
         });
 
@@ -186,8 +186,16 @@ FAR.WM._mountFileDialog = async function (win, side, opts) {
         document.addEventListener('keydown', onKeyDown, true);
         setTimeout(() => { try { listEl.focus(); } catch (e) {} }, 50);
 
+        const startPath = opts && opts.startPath ? FAR.normPath(opts.startPath) : '';
         const lastDir = loadLastDir();
-        if (lastDir && FAR.normPath(lastDir) !== '') loadDir(lastDir, { attemptedRestore: true }); else loadDir('/', { fromFallback: false });
+        if (startPath) {
+            // «Обзор» из редактора панорамы: начинаем с каталога текущей панорамы.
+            loadDir('/' + startPath, { fromFallback: false });
+        } else if (lastDir && FAR.normPath(lastDir) !== '') {
+            loadDir(lastDir, { attemptedRestore: true });
+        } else {
+            loadDir('/', { fromFallback: false });
+        }
     });
 };
 

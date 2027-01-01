@@ -50,6 +50,10 @@ FAR.openPanoramaEditor = async function(coords) {
         FAR.toast('Сначала откройте панораму', 'warning');
         return;
     }
+    if (FAR._panoCurrentItem._externalUrl) {
+        FAR.toast('Редактирование внешней панорамы недоступно', 'warning');
+        return;
+    }
 
     // Нормализуем хотспоты
     const raw = Array.isArray(FAR._panoCurrentHotspots) ? FAR._panoCurrentHotspots : [];
@@ -248,13 +252,16 @@ FAR.peClearPreview = function() {
 
 FAR.peBrowseDb = function() {
     const side = FAR._panoCurrentSide || FAR.activePanel;
+    const startPath = FAR._panoCurrentItem && FAR._panoCurrentItem.path
+        ? FAR._panoDirOf(FAR._panoCurrentItem.path)
+        : '';
     FAR.openDbPicker(function(path) {
         // dbPickerConfirm уже записал path в peDbPath
         // Немного ждём, чтобы модалка успела скрыться, и запускаем превью
         setTimeout(function() {
             FAR.peLoadPreview();
         }, 50);
-    }, side);
+    }, side, { startPath: startPath });
 };
 
 // ============================================================
@@ -280,17 +287,21 @@ FAR.peLoadPreview = async function() {
     try {
         let imageUrl = '';
         let itemForTarget = null;
+        const side = FAR.dbPickerState.side || FAR._panoCurrentSide || FAR.activePanel;
+        const cur = FAR._panoCurrentItem;
+        const basePath = cur && !cur._externalUrl ? FAR._panoDirOf(cur.path || '') : '';
+        const baseUrl = cur && cur._externalUrl ? cur._externalUrl : '';
+        const resolved = await FAR._panoResolveHotspot({
+            source: dbPath ? 'db' : 'url',
+            dbPath: dbPath,
+            panorama_url: dbPath ? '' : url
+        }, { side: side, basePath: basePath, baseUrl: baseUrl });
+        if (!resolved) {
+            throw new Error('Файл не найден: ' + (dbPath || url));
+        }
 
-        if (dbPath) {
-            const norm = FAR.normPath(dbPath);
-            const side = FAR.dbPickerState.side || FAR._panoCurrentSide || FAR.activePanel;
-
-            // ← асинхронный резолвер (папка / файл / другая директория)
-            itemForTarget = await FAR._findDbImageByPath(norm, side);
-            if (!itemForTarget) {
-                throw new Error('Файл не найден в БД: ' + dbPath);
-            }
-
+        if (resolved.kind === 'db') {
+            itemForTarget = resolved.item;
             const { data, contentType } = await FAR.readFileBodyFromSide(side, itemForTarget);
             const blob = new Blob([data], { type: contentType || 'image/jpeg' });
             imageUrl = URL.createObjectURL(blob);
@@ -298,8 +309,8 @@ FAR.peLoadPreview = async function() {
             FAR.peState.previewItem = itemForTarget;
             info.textContent = itemForTarget.path;
         } else {
-            imageUrl = url;
-            info.textContent = url;
+            imageUrl = resolved.url;
+            info.textContent = resolved.url;
         }
 
         // ВАЖНО: в редакторе точек предпросмотр целевой сцены
@@ -540,8 +551,23 @@ FAR.peSaveHotspot = async function() {
 
     if (dbPath) {
         source = 'db';
-        finalDbPath = dbPath.startsWith('/') ? dbPath : '/' + dbPath;
-        panoramaUrl = finalDbPath.replace(/^\/+/, '');
+        const curDir = FAR._panoCurrentItem && FAR._panoCurrentItem.path
+            ? FAR._panoDirOf(FAR._panoCurrentItem.path)
+            : '';
+        const sideForDb = FAR._panoCurrentSide || FAR.activePanel;
+        let dbAbs;
+        if (dbPath.startsWith('/')) {
+            dbAbs = FAR._panoNormalizeFsPath(dbPath);
+        } else {
+            const resolved = await FAR._panoResolveDbItem(dbPath, curDir, sideForDb);
+            dbAbs = resolved
+                ? resolved.path
+                : FAR._panoNormalizeFsPath((curDir ? curDir + '/' : '') + dbPath);
+        }
+        finalDbPath = '/' + FAR._panoNormalizeFsPath(dbAbs);
+        // В JSON пишем путь относительно ТЕКУЩЕЙ панорамы, чтобы тур
+        // можно было перенести в Pano360 / другой каталог без правок.
+        panoramaUrl = FAR._panoRelativePath(curDir, dbAbs) || FAR._panoNormalizeFsPath(dbAbs);
     } else {
         source = 'url';
         panoramaUrl = url;
@@ -617,6 +643,7 @@ FAR._panoReloadWithHotspots = async function(item, hotspots) {
         const pannellumHotspots = hotspots.map(function(hs) {
             let type = hs.type;
             if (typeof type !== 'string' || !type) type = 'scene';
+            const basePath = item && item.path ? FAR._panoDirOf(item.path) : '';
             return {
                 pitch: Number(hs.pitch) || 0,
                 yaw: Number(hs.yaw) || 0,
@@ -627,6 +654,7 @@ FAR._panoReloadWithHotspots = async function(item, hotspots) {
                 panorama_url: hs.panorama_url || '',
                 point_pitch: Number(hs.targetPitch) || 0,
                 point_yaw: Number(hs.targetYaw) || 0,
+                _basePath: basePath,
                 id: hs.id
             };
         }).filter(function(hs) {
@@ -786,6 +814,7 @@ FAR.peExportJson = async function() {
     } catch (e) {}
 
     const jsonData = {
+        panorama: FAR._panoCurrentItem ? FAR._panoCurrentItem.name : '',
         pitchCam: parseFloat(pitchCam.toFixed(12)),
         yawCam: parseFloat(yawCam.toFixed(12)),
         hotSpots: FAR.peState.hotspots.map(function(h) {
@@ -854,7 +883,7 @@ FAR.peExportJson = async function() {
 };
 
 /**
- * Сохраняет JSON в PouchDB.
+ * Сохраняет JSON в FileServer.
  * @param {Object} jsonData — объект для сохранения
  * @param {string} jsonPath — полный путь к JSON-файлу в БД
  */

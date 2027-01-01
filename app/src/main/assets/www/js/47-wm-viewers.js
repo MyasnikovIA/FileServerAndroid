@@ -439,16 +439,19 @@ FAR.WM._panoNavigateHotspot = async function (win, hs, side) {
     win._panoNavigating = true;
 
     try {
-        let targetItem = null;
-        if (hs.source === 'db' && hs.dbPath) {
-            targetItem = await FAR._findDbImageByPath(hs.dbPath, side);
-        } else if (hs.panorama_url) {
-            if (/^https?:\/\//i.test(hs.panorama_url)) {
-                FAR.toast('Переход на внешний URL в WM не поддерживается', 'warning');
-                return;
-            }
-            targetItem = await FAR._findDbImageByPath(hs.panorama_url, side);
-        }
+        const currentItem = win.props && win.props.file;
+        const resolved = await FAR._panoResolveHotspot(hs, {
+            side: side,
+            basePath: currentItem && !currentItem._externalUrl
+                ? FAR._panoDirOf(currentItem.path || '') : '',
+            baseUrl: currentItem && currentItem._externalUrl
+                ? currentItem._externalUrl : ''
+        });
+        const targetItem = resolved
+            ? (resolved.kind === 'db'
+                ? resolved.item
+                : FAR._panoMakeExternalItem(resolved.url))
+            : null;
 
         if (!targetItem) {
             FAR.toast('Целевая панорама не найдена', 'warning');
@@ -484,6 +487,8 @@ FAR.WM._panoNavigateHotspot = async function (win, hs, side) {
 FAR.WM._mountPanoramaViewer = async function (win, props) {
     const item = props.file;
     const side = props.side || FAR.activePanel;
+    const externalUrl = (item && item._externalUrl) || '';
+    const itemBasePath = externalUrl ? '' : FAR._panoDirOf((item && item.path) || '');
 
     if (!item) {
         FAR.WM._mountFilePickerPrompt(win, 'Выберите панораму (jpg/png/webp)');
@@ -515,10 +520,15 @@ FAR.WM._mountPanoramaViewer = async function (win, props) {
     try {
         if (typeof FAR._ensureItemName === 'function') FAR._ensureItemName(item);
 
-        const res = await FAR.readFileBodyFromSide(side, item);
-        const blob = new Blob([res.data], { type: res.contentType || 'image/jpeg' });
-        const url = URL.createObjectURL(blob);
-        FAR.WM._trackBlobUrl(win, url);
+        let url;
+        if (externalUrl) {
+            url = externalUrl;
+        } else {
+            const res = await FAR.readFileBodyFromSide(side, item);
+            const blob = new Blob([res.data], { type: res.contentType || 'image/jpeg' });
+            url = URL.createObjectURL(blob);
+            FAR.WM._trackBlobUrl(win, url);
+        }
 
         let hotspots = [];
         if (Array.isArray(props._hotspotsOverride)) {
@@ -535,6 +545,8 @@ FAR.WM._mountPanoramaViewer = async function (win, props) {
                     panorama_url: hs.panorama_url || '',
                     point_pitch: Number(hs.targetPitch) || 0,
                     point_yaw: Number(hs.targetYaw) || 0,
+                    _basePath: itemBasePath,
+                    _baseUrl: externalUrl ? FAR._panoDirUrl(externalUrl) : '',
                     id: hs.id
                 };
             }).filter(function (hs) {
@@ -548,10 +560,9 @@ FAR.WM._mountPanoramaViewer = async function (win, props) {
         } else {
             try {
                 const jsonData = await FAR._findPanoramaJson(item, side);
-                const basePath = item.path.includes('/')
-                    ? item.path.substring(0, item.path.lastIndexOf('/'))
-                    : '';
-                hotspots = FAR._jsonToPannellumHotspots(jsonData, basePath, url);
+                hotspots = externalUrl
+                    ? FAR._jsonToPannellumHotspots(jsonData, '', url, FAR._panoDirUrl(externalUrl))
+                    : FAR._jsonToPannellumHotspots(jsonData, itemBasePath, url);
             } catch (e) {
                 console.warn('[WM pano] hotspots:', e);
             }
@@ -620,7 +631,7 @@ FAR.WM._mountPanoramaViewer = async function (win, props) {
                     }, true);
                 });
 
-                if (typeof FAR.WM._attachPanoEditorDblClick === 'function') {
+                if (!externalUrl && typeof FAR.WM._attachPanoEditorDblClick === 'function') {
                     FAR.WM._attachPanoEditorDblClick(win, uniqueId, item, side);
                 }
             }, 50);

@@ -31,6 +31,223 @@ FAR._ensureItemName = function(item) {
 };
 
 // ============================================================
+// Резолвинг путей хотспотов.
+//
+// Поддерживается:
+//   • полный URL (https://...), protocol-relative (//host/...)
+//   • абсолютный путь в БД — начинается с "/" (корень БД)
+//   • имя файла / относительный путь — СНАЧАЛА относительно
+//     каталога текущей панорамы, затем относительно корня БД
+//     (совместимость со старыми конфигами вида "img/...").
+//   • для внешних сцен — относительный URL сначала относительно
+//     каталога текущей сцены, затем относительно стартовой страницы.
+// ============================================================
+
+FAR._panoIsExternalRef = function(ref) {
+    const s = String(ref || '').trim();
+    if (!s) return false;
+    if (s.startsWith('//')) return true;
+    if (/^(data|blob):/i.test(s)) return true;
+    return /^[a-z][a-z0-9+.-]*:\/\//i.test(s);
+};
+
+FAR._panoNormalizeFsPath = function(p) {
+    const s = String(p || '').replace(/\\/g, '/');
+    const out = [];
+    for (const part of s.split('/')) {
+        if (!part || part === '.') continue;
+        if (part === '..') { if (out.length) out.pop(); continue; }
+        out.push(part);
+    }
+    return out.join('/');
+};
+
+FAR._panoDirOf = function(path) {
+    const n = FAR._panoNormalizeFsPath(path);
+    const i = n.lastIndexOf('/');
+    return i >= 0 ? n.substring(0, i) : '';
+};
+
+FAR._panoRelativePath = function(fromDir, target) {
+    const from = FAR._panoNormalizeFsPath(fromDir).split('/').filter(Boolean);
+    const to   = FAR._panoNormalizeFsPath(target).split('/').filter(Boolean);
+    let i = 0;
+    while (i < from.length && i < to.length && from[i] === to[i]) i++;
+    const parts = [];
+    for (let j = i; j < from.length; j++) parts.push('..');
+    for (let j = i; j < to.length; j++) parts.push(to[j]);
+    return parts.join('/');
+};
+
+FAR._panoDbCandidates = function(target, basePath) {
+    const raw = String(target || '').trim().replace(/\\/g, '/');
+    if (!raw || FAR._panoIsExternalRef(raw)) return [];
+    const out = [];
+    const add = function(v) {
+        v = FAR._panoNormalizeFsPath(v);
+        if (v && out.indexOf(v) < 0) out.push(v);
+    };
+    if (raw.startsWith('/')) {
+        add(raw);
+        return out;
+    }
+    const base = FAR._panoNormalizeFsPath(basePath);
+    if (base) add(base + '/' + raw);
+    add(raw);
+    return out;
+};
+
+FAR._panoResolveDbItem = async function(target, basePath, side) {
+    side = side || FAR._panoCurrentSide || FAR.activePanel;
+    const cands = FAR._panoDbCandidates(target, basePath);
+    for (const p of cands) {
+        try {
+            const item = await FAR._findDbImageByPath(p, side);
+            if (item) {
+                return { item: item, path: FAR._panoNormalizeFsPath(item.path || p) };
+            }
+        } catch (e) {
+            console.warn('[pano resolver] db candidate failed:', p, e);
+        }
+    }
+    return null;
+};
+
+FAR._panoDirUrl = function(url) {
+    try { return new URL('.', String(url)).href; } catch (e) { return ''; }
+};
+
+FAR._panoPageDirUrl = function() {
+    try { return new URL('.', document.baseURI || location.href).href; } catch (e) { return ''; }
+};
+
+FAR._panoProbeImage = function(url) {
+    return new Promise(function(resolve) {
+        if (!url) { resolve(false); return; }
+        let done = false;
+        const img = new Image();
+        const finish = function(ok) {
+            if (done) return;
+            done = true;
+            img.onload = img.onerror = null;
+            resolve(ok);
+        };
+        img.onload  = function() { finish(true); };
+        img.onerror = function() { finish(false); };
+        setTimeout(function() { finish(false); }, 10000);
+        img.src = url;
+    });
+};
+
+FAR._panoResolveExternalRef = async function(ref, baseDirs) {
+    const s = String(ref || '').trim();
+    if (!s) return '';
+    if (/^(data|blob):/i.test(s)) return s;
+    if (s.startsWith('//')) {
+        try { return new URL(location.protocol + s).href; } catch (e) { return s; }
+    }
+    if (/^[a-z][a-z0-9+.-]*:\/\//i.test(s)) return s;
+    const dirs = [];
+    for (const d of (baseDirs || [])) {
+        if (d && dirs.indexOf(d) < 0) dirs.push(d);
+    }
+    const pageDir = FAR._panoPageDirUrl();
+    if (pageDir && dirs.indexOf(pageDir) < 0) dirs.push(pageDir);
+
+    // Путь от корня ("/img/...") во внешней сцене сначала пробуем
+    // относительно origin внешнего сервера, затем — стартовой страницы.
+    if (s.startsWith('/')) {
+        let first = '';
+        for (const dir of dirs) {
+            let u;
+            try { u = new URL(s, dir).href; } catch (e) { continue; }
+            if (!first) first = u;
+            if (await FAR._panoProbeImage(u)) return u;
+        }
+        return first || '';
+    }
+
+    for (const dir of dirs) {
+        let u;
+        try { u = new URL(s, dir).href; } catch (e) { continue; }
+        if (await FAR._panoProbeImage(u)) return u;
+    }
+    return '';
+};
+
+FAR._panoJsonUrlFromImageUrl = function(imageUrl) {
+    try {
+        const u = new URL(String(imageUrl), document.baseURI || location.href);
+        u.pathname = u.pathname.replace(/\.[^/.]+$/, '') + '.json';
+        u.search = '';
+        u.hash = '';
+        return u.href;
+    } catch (e) {
+        return String(imageUrl || '').replace(/\.[^/.]+$/, '') + '.json';
+    }
+};
+
+FAR._panoMakeExternalItem = function(url) {
+    const abs = String(url || '').trim();
+    let name = 'panorama';
+    try {
+        const u = new URL(abs, document.baseURI || location.href);
+        name = decodeURIComponent(u.pathname.split('/').pop() || 'panorama');
+        return {
+            _id: 'ext:' + u.href,
+            name: name,
+            path: '',
+            isFolder: false,
+            size: 0,
+            binary: true,
+            contentType: 'image/jpeg',
+            docType: 'file',
+            _externalUrl: u.href
+        };
+    } catch (e) {
+        return { _id: 'ext:' + abs, name: name, path: '', isFolder: false, _externalUrl: abs };
+    }
+};
+
+/**
+ * Резолвит цель хотспота.
+ * @param {Object} hs — хотспот (dbPath / panorama_url / source / _basePath / _baseUrl)
+ * @param {Object} [ctx] — { side, basePath, baseUrl }
+ * @returns {Promise<{kind:'db', item:Object, path:string}|{kind:'url', url:string}|null>}
+ */
+FAR._panoResolveHotspot = async function(hs, ctx) {
+    if (!hs) return null;
+    ctx = ctx || {};
+    const side = ctx.side || FAR._panoCurrentSide || FAR.activePanel;
+    const basePath = (hs._basePath !== undefined ? hs._basePath : (ctx.basePath || '')) || '';
+    const baseUrl  = (hs._baseUrl  !== undefined ? hs._baseUrl  : (ctx.baseUrl  || '')) || '';
+
+    if (hs.dbPath && String(hs.dbPath).trim()) {
+        const r = await FAR._panoResolveDbItem(hs.dbPath, basePath, side);
+        if (r) return { kind: 'db', item: r.item, path: r.path };
+    }
+
+    const ref = hs.panorama_url || '';
+    if (!ref || !String(ref).trim()) return null;
+
+    if (FAR._panoIsExternalRef(ref)) {
+        const url = await FAR._panoResolveExternalRef(ref, []);
+        if (url) return { kind: 'url', url: url };
+    }
+
+    if (baseUrl) {
+        const dirs = [FAR._panoDirUrl(baseUrl), FAR._panoPageDirUrl()];
+        const url = await FAR._panoResolveExternalRef(ref, dirs);
+        if (url) return { kind: 'url', url: url };
+    }
+
+    const r = await FAR._panoResolveDbItem(ref, basePath, side);
+    if (r) return { kind: 'db', item: r.item, path: r.path };
+
+    return null;
+};
+
+// ============================================================
 // Проверка расширения
 // ============================================================
 
@@ -253,6 +470,14 @@ FAR._installPannellumDbWrapper = function() {
                 return hs;
             };
 
+            const resolveDbHotspot = async function(hs) {
+                const r = await FAR._panoResolveDbItem(hs.dbPath, hs._basePath || '', side);
+                if (!r) throw new Error('Файл не найден в БД: ' + hs.dbPath);
+                hs._origDbPath = hs.dbPath;
+                hs.dbPath = r.path;
+                hs.panorama_url = await FAR._loadDbImageAsBlobUrl(r.path, side);
+            };
+
             // ============================================================
             // КРИТИЧНО: убираем crossOrigin для Blob URL
             // ============================================================
@@ -284,7 +509,8 @@ FAR._installPannellumDbWrapper = function() {
                     if (wantsDb) {
                         const dbPath = sc.dbPath || (sc.panorama || '').replace(/^db:/, '');
                         try {
-                            sc.panorama = await FAR._loadDbImageAsBlobUrl(dbPath, side);
+                            const r = await FAR._panoResolveDbItem(dbPath, sc._basePath || '', side);
+                            sc.panorama = await FAR._loadDbImageAsBlobUrl(r ? r.path : dbPath, side);
                             delete sc.crossOrigin;
                             delete sc.source;
                             delete sc.dbPath;
@@ -303,11 +529,12 @@ FAR._installPannellumDbWrapper = function() {
 
                             if (hs.source === 'db' && hs.dbPath) {
                                 try {
-                                    hs.panorama_url = await FAR._loadDbImageAsBlobUrl(hs.dbPath, side);
-                                    hs._origDbPath = hs.dbPath;
+                                    await resolveDbHotspot(hs);
                                 } catch (e) {
                                     console.error('Не удалось загрузить хотспот из БД:', hs.dbPath, e);
-                                    continue;
+                                    // Если у хотспота есть panorama_url (внешний URL),
+                                    // всё равно оставляем его — переход выполнит резолвер.
+                                    if (!hs.panorama_url || !String(hs.panorama_url).trim()) continue;
                                 }
                             }
 
@@ -333,7 +560,8 @@ FAR._installPannellumDbWrapper = function() {
                 if (wantsDb) {
                     const dbPath = cfg.dbPath || cfg.panorama.replace(/^db:/, '');
                     try {
-                        cfg.panorama = await FAR._loadDbImageAsBlobUrl(dbPath, side);
+                        const r = await FAR._panoResolveDbItem(dbPath, cfg._basePath || '', side);
+                        cfg.panorama = await FAR._loadDbImageAsBlobUrl(r ? r.path : dbPath, side);
                         delete cfg.crossOrigin;
                         delete cfg.source;
                         delete cfg.dbPath;
@@ -352,11 +580,10 @@ FAR._installPannellumDbWrapper = function() {
 
                         if (hs.source === 'db' && hs.dbPath) {
                             try {
-                                hs.panorama_url = await FAR._loadDbImageAsBlobUrl(hs.dbPath, side);
-                                hs._origDbPath = hs.dbPath;
+                                await resolveDbHotspot(hs);
                             } catch (e) {
                                 console.error('Не удалось загрузить хотспот из БД:', hs.dbPath, e);
-                                continue;
+                                if (!hs.panorama_url || !String(hs.panorama_url).trim()) continue;
                             }
                         }
 

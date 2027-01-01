@@ -331,6 +331,7 @@ FAR.WMWallpaper360._mount = async function (opts) {
 
     FAR.WMWallpaper360._currentItem = opts.item || null;
     FAR.WMWallpaper360._currentSide = opts.side || null;
+    FAR.WMWallpaper360._currentExternalUrl = opts.source === 'url' ? (opts.url || '') : '';
 
     // --- События ---
     FAR.WMWallpaper360._viewer.on('load', function () {
@@ -423,28 +424,23 @@ FAR.WMWallpaper360._onHotspotClick = async function (hs) {
         let fullUrl = '';
         let item = null;
 
-        if (hs.source === 'db' && hs.dbPath) {
+        const cur = FAR.WMWallpaper360._currentItem;
+        const resolved = await FAR._panoResolveHotspot(hs, {
+            side: side,
+            basePath: cur ? FAR._panoDirOf(cur.path || '') : '',
+            baseUrl: FAR.WMWallpaper360._currentExternalUrl || ''
+        });
+        if (!resolved) throw new Error('Не удалось определить цель перехода');
+
+        if (resolved.kind === 'url') {
+            source = 'url';
+            url = resolved.url;
+        } else {
             source = 'db';
-            path = FAR.normPath(hs.dbPath);
+            item = resolved.item;
+            path = FAR.normPath(resolved.path || item.path);
             const ctx = FAR.side[side];
             fullUrl = ctx ? (ctx.fullUrl || '') : '';
-            item = await FAR._findDbImageByPath(path, side);
-            if (!item) throw new Error('Файл не найден в БД: ' + path);
-        } else if (hs.panorama_url) {
-            if (/^https?:\/\//i.test(hs.panorama_url)) {
-                source = 'url';
-                url = hs.panorama_url;
-            } else {
-                // локальный путь в БД
-                source = 'db';
-                path = FAR.normPath(hs.panorama_url);
-                const ctx = FAR.side[side];
-                fullUrl = ctx ? (ctx.fullUrl || '') : '';
-                item = await FAR._findDbImageByPath(path, side);
-                if (!item) throw new Error('Файл не найден в БД: ' + path);
-            }
-        } else {
-            throw new Error('Не удалось определить цель перехода');
         }
 
         // ---- Сохраняем ЦЕЛЕВУЮ позицию камеры ДО монтирования ----
