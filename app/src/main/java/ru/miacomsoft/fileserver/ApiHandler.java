@@ -65,6 +65,10 @@ public class ApiHandler implements HttpHandler {
                 case "/api/change-password": handleChangePassword(ex, method, session);  return;
                 case "/api/list":            handleList(ex, method, q, session);         return;
                 case "/api/stat":            handleStat(ex, method, q, session);         return;
+                // Алиас /api/stat без слова "stat" в URL-шаблоне:
+                // некоторые браузерные блокировщики рекламы режут
+                // запросы вида "/api/stat?" (правило /api/stat?).
+                case "/api/meta":            handleStat(ex, method, q, session);         return;
                 case "/api/read":            handleRead(ex, method, q, session);         return;
                 case "/api/write":           handleWrite(ex, method, q, session);        return;
                 case "/api/mkdir":           handleMkdir(ex, method, q, session);        return;
@@ -370,11 +374,6 @@ public class ApiHandler implements HttpHandler {
         info.put("anonymous", s.anonymous);
         info.put("username", s.username == null ? JSONObject.NULL : s.username);
         info.put("console", false);
-        info.put("videoChatEnabled", false);
-        info.put("videoChatPort", 0);
-        info.put("hermesEnabled", false);
-        info.put("hermesTitle", "Hermes Agent");
-        info.put("hermesIcon", "☤");
 
         long userQuotaMb = -1;
         if (s.user != null && s.user.hasQuota()) userQuotaMb = s.user.quotaMb;

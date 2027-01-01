@@ -627,8 +627,9 @@ app/src/main/assets/
   (иначе `sStaticContext == null` и список пуст). После старта
   `FileServerService` контекст устанавливается через
   `AndroidBridge.setContext(...)` в `FileServer.bind()` — это исправлено.
-- `console`, `hermes`, `videochat`, `ollama` принудительно отключены
-  в `FileServerAndroid.start()` — это десктопные функции.
+- `console` принудительно отключён в `FileServerAndroid.start()` —
+  это десктопная функция. Модули `hermes`, `videochat`, `ollama`
+  удалены из проекта.
 - `http.port`, `http.host`, `https.*`, `web` **не перезагружаются** на лету.
 - Токены хранятся в памяти — после перезапуска сервиса все
   сессии инвалидируются (клиент должен залогиниться заново).

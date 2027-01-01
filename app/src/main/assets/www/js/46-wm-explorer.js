@@ -260,7 +260,7 @@ FAR.WM._mountExplorerPanel = async function (win, props) {
 
             if (!dragging) return;
 
-            // 1. Проверяем внешние drop-target'ы (например, Ollama)
+            // 1. Проверяем внешние drop-target'ы
             const ext = (typeof FAR._findExternalDropTarget === 'function')
                 ? FAR._findExternalDropTarget(ev.clientX, ev.clientY)
                 : null;

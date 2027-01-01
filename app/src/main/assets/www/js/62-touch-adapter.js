@@ -59,7 +59,6 @@
         '#wmDesktop',
         '.wm-window',
         '.db-picker-item',
-        '.ollama-file-item',
         '.wm-fd-item',
         '.wm-tb-btn'
     ];
@@ -511,7 +510,6 @@ body.touch-device textarea,
 body.touch-device pre,
 body.touch-device code,
 body.touch-device .code-block pre,
-body.touch-device .ollama-msg-body pre,
 body.touch-device .console-output {
     -webkit-user-select: text;
     user-select: text;

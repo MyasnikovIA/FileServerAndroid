@@ -42,10 +42,7 @@ FAR.injectModals = function () {
     //
     // НЕ добавляются (модули не переносятся из P1):
     //   modals/console.html
-    //   modals/ollama.html
     //   modals/gpu-monitor.html
-    //   modals/videochat-viewer.html
-    //   modals/videochat-broadcaster.html
     // ============================================================
     const files = [
         // ── P2-базовые ──

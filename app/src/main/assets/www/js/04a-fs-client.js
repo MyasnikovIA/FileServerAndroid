@@ -215,8 +215,6 @@ FAR.FsClient.prototype.info = async function () {
         username: info.username,
         anonymous: info.anonymous,
         console: !!info.console,
-        videoChatEnabled: !!info.videoChatEnabled,
-        videoChatPort: info.videoChatPort,
         shares: info.shares || [],
         userQuotaMb: info.userQuotaMb,
         userUsedBytes: info.userUsedBytes,
@@ -291,6 +289,39 @@ FAR.FsClient.prototype.allDocs = async function (opts) {
 
 // ---- get ----
 
+FAR.FsClient.prototype._lookupEntryViaParentList = async function (path) {
+    const want = FAR.normPath(path);
+    if (!want) return null;
+
+    const slash = want.lastIndexOf('/');
+    const parent = slash < 0 ? '' : want.substring(0, slash);
+
+    const res = await this._fetchWithRetry(this._url('/api/list', {
+        path: parent,
+        recursive: 0
+    }));
+
+    if (res.status === 401) {
+        const err = new Error('unauthorized');
+        err.status = 401; err.name = 'unauthorized';
+        throw err;
+    }
+    if (!res.ok) {
+        if (res.status === 404) return null;
+        throw new Error('HTTP ' + res.status);
+    }
+
+    let data;
+    try { data = await res.json(); } catch (e) {
+        throw new Error('Invalid list response');
+    }
+    const entries = (data && data.entries) || [];
+    for (const entry of entries) {
+        if (FAR.normPath(entry.path) === want) return entry;
+    }
+    return null;
+};
+
 FAR.FsClient.prototype.get = async function (id) {
     const kind = this._kindFromId(id);
     if (!kind) {
@@ -299,17 +330,48 @@ FAR.FsClient.prototype.get = async function (id) {
     }
     const path = this._pathFromId(id);
 
-    const res = await this._fetchWithRetry(this._url('/api/stat', { path: path }));
+    let entry = null;
 
-    if (res.status === 404) {
-        const err = new Error('missing'); err.status = 404; err.name = 'not_found'; throw err;
-    }
-    if (res.status === 401) {
-        const err = new Error('unauthorized'); err.status = 401; err.name = 'unauthorized'; throw err;
-    }
-    if (!res.ok) throw new Error('HTTP ' + res.status);
+    if (path === '') {
+        entry = { name: '/', path: '', isFolder: true, size: 0, mtime: 0 };
+    } else {
+        // Основной запрос: /api/meta — алиас /api/stat.
+        // URL-шаблон "/api/stat?" блокируется некоторыми расширениями-
+        // блокировщиками рекламы (NetworkError в fetch), поэтому
+        // браузерный клиент использует безопасный алиас.
+        let res = null;
+        try {
+            res = await this._fetchWithRetry(this._url('/api/meta', { path: path }));
+        } catch (netErr) {
+            // Сетевая ошибка/блокировка — ниже попробуем list родителя.
+            res = null;
+        }
 
-    const entry = await res.json();
+        if (res) {
+            if (res.status === 401) {
+                const err = new Error('unauthorized');
+                err.status = 401; err.name = 'unauthorized';
+                throw err;
+            }
+            if (res.ok) {
+                entry = await res.json();
+            } else if (res.status !== 404) {
+                throw new Error('HTTP ' + res.status);
+            }
+            // 404: либо нет объекта, либо старый сервер без /api/meta —
+            // в обоих случаях уточняем через листинг родительской папки.
+        }
+
+        if (!entry) {
+            entry = await this._lookupEntryViaParentList(path);
+            if (!entry) {
+                const err = new Error('missing');
+                err.status = 404; err.name = 'not_found';
+                throw err;
+            }
+        }
+    }
+
     const actualKind = entry.isFolder ? 'folder' : 'file';
     if (actualKind !== kind) {
         const err = new Error('missing'); err.status = 404; err.name = 'not_found'; throw err;

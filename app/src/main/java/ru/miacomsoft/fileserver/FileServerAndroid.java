@@ -62,8 +62,6 @@ public class FileServerAndroid {
         config = Config.load(configTemp);
         config.host = "0.0.0.0";
         config.port = 8080;
-        config.videoChatEnabled = false;
-        config.hermesEnabled    = false;
         config.consoleShell     = "";
         config.consoleCwd       = "";
 
@@ -525,8 +523,6 @@ public class FileServerAndroid {
             return;
         }
 
-        newCfg.videoChatEnabled = false;
-        newCfg.hermesEnabled    = false;
         newCfg.consoleShell     = "";
         newCfg.consoleCwd       = "";
 

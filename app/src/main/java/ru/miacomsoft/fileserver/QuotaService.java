@@ -46,7 +46,7 @@ public class QuotaService {
         if (s.anonymous) {
             long total = 0;
             for (Config.Share sh : auth.config().shares) {
-                if (sh.anonymous) total += getShareUsedBytes(sh);
+                if (sh.isPublic()) total += getShareUsedBytes(sh);
             }
             return total;
         }

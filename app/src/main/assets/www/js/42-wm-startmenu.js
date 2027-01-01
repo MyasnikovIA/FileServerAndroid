@@ -40,8 +40,6 @@ FAR.WM.APP_CATEGORIES = [
     { id: 'files',  title: 'Файлы и документы',      icon: '📁' },
     { id: 'media',  title: 'Медиа',                   icon: '🖼' },
     { id: 'games',  title: 'Игры',                    icon: '🎮' },
-    { id: 'ai',     title: 'Искусственный интеллект', icon: '🦙' },
-    { id: 'stream', title: 'Трансляции',              icon: '📡' },
     { id: 'system', title: 'Система',                 icon: '⚙️' },
     { id: 'other',  title: 'Прочее',                  icon: '📦' }
 ];
@@ -51,7 +49,6 @@ FAR.WM.APP_CATEGORY_MAP = {
     pdf: 'files', browser: 'files',
     panorama: 'media', panoeditor: 'media', mp3: 'media', video: 'media',
     jsdos: 'games', nes: 'games', emulator: 'games',
-    videochat: 'stream', broadcaster: 'stream',
     connect: 'system', gamepad: 'system',
     debug: 'system', log: 'system', console: 'system',
     settings: 'system', 'default-launcher': 'system', 'autostart_settings': 'system'

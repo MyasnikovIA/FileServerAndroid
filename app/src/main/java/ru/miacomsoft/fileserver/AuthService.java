@@ -203,7 +203,7 @@ public class AuthService {
     public Config.Share findPublicShare(String shareName) {
         Config.Share sh = config.findShare(shareName);
         if (sh == null) return null;
-        if (!sh.anonymous) return null;
+        if (!sh.isPublic()) return null;
         if (!sh.hasRead()) return null;
         return sh;
     }

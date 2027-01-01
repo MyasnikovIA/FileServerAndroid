@@ -1,7 +1,7 @@
 // ============================================================
 // Drag&drop файлов/папок из Проводника ОС в панель +
 // drag&drop файлов МЕЖДУ панелями (panel-to-panel).
-// + глобальный реестр внешних drop-target'ов (Ollama и др.)
+// + глобальный реестр внешних drop-target'ов
 // ============================================================
 
 FAR._dragCounter = 0;
@@ -269,7 +269,7 @@ FAR._setupPanelItemDrag = function (panelId) {
 
             if (!dragging) return;
 
-            // ← НОВОЕ: сначала внешние drop-target'ы (например, Ollama)
+            // Сначала внешние drop-target'ы
             const ext = FAR._findExternalDropTarget(ev.clientX, ev.clientY);
             if (ext && FAR._panelDragState) {
                 const items = FAR._panelDragState.items.slice();

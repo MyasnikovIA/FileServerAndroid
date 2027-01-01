@@ -40,9 +40,16 @@ FAR.uploadFilesToPath = async function(files, targetPath) {
 
     await FAR._nextPaint();
 
-    let ok = 0, err = 0, step = 0;
+    let ok = 0, foldersOk = 0, err = 0, step = 0;
+    // Папки, которые не удалось создать с первого раза. Повторим их
+    // после загрузки файлов: сервер сам создаёт родительские каталоги
+    // при /api/write, поэтому в большинстве случаев папка уже появится.
+    const pendingFolders = [];
 
-    // 1. Создание папок (сначала родительские — сортировка по длине пути)
+    // 1. Создание папок (сначала родительские — сортировка по длине пути).
+    // ВАЖНО: mkdir идемпотентна, поэтому предварительный GET /api/stat
+    // не нужен. Лишний stat-запрос не только удваивал число запросов,
+    // но и ронял всю загрузку папок при сетевой ошибке проверки.
     const sortedFolders = Array.from(foldersToCreate).sort((a, b) => a.length - b.length);
     for (const relFolder of sortedFolders) {
         if (prog.state.cancelled) break;
@@ -52,18 +59,16 @@ FAR.uploadFilesToPath = async function(files, targetPath) {
         const folderName = relFolder.split('/').pop();
         prog.update(step - 1, totalSteps, `📁 ${fullPath}`, err);
 
+        const doc = { _id: docId, type: 'folder', path: fullPath, name: folderName, mtime: Date.now() };
         try {
-            let rev = null;
-            try { const existing = await ctx.db.get(docId); rev = existing._rev; }
-            catch (e) { if (e.status !== 404) throw e; }
-            const doc = { _id: docId, type: 'folder', path: fullPath, name: folderName, mtime: Date.now() };
-            if (rev) doc._rev = rev;
             await ctx.db.put(doc);
+            foldersOk++;
             prog.log(`📁 ✅ ${fullPath}`, 'ok');
         } catch (e) {
-            err++;
-            prog.log(`📁 ❌ ${fullPath}: ${e.message}`, 'err');
+            pendingFolders.push({ fullPath: fullPath, doc: doc });
+            prog.log(`📁 ⏳ ${fullPath}: ${e.message} — повторим после загрузки файлов`, 'warn');
         }
+        prog.update(step, totalSteps, `📁 ${fullPath}`, err);
     }
 
     // 2. Загрузка файлов — одним запросом через putAttachment
@@ -92,12 +97,27 @@ FAR.uploadFilesToPath = async function(files, targetPath) {
         prog.update(step, totalSteps, cleanPath, err);
     }
 
+    // 3. Повторно создаём папки, которые не удалось создать сразу.
+    // Если файлы уже были загружены, сервер мог создать эти каталоги
+    // сам — тогда повторный mkdir просто вернёт 200.
+    for (const item of pendingFolders) {
+        if (prog.state.cancelled) break;
+        try {
+            await ctx.db.put(item.doc);
+            foldersOk++;
+            prog.log(`📁 ✅ ${item.fullPath}`, 'ok');
+        } catch (e) {
+            err++;
+            prog.log(`📁 ❌ ${item.fullPath}: ${e.message}`, 'err');
+        }
+    }
+
     prog.finish(err);
-    prog.log(`━━━ Готово: ${ok} файлов, ${foldersToCreate.size} папок, ${err} ошибок`, ok > 0 ? 'ok' : 'err');
+    prog.log(`━━━ Готово: ${ok} файлов, ${foldersOk} папок, ${err} ошибок`, err === 0 ? 'ok' : 'err');
 
     await FAR.reloadPanel(side);
-    FAR.setStatus(`✅ Загружено: ${ok} файлов, ${err} ошибок`);
-    FAR.toast(`Загружено ${ok} файлов, ${err} ошибок`, ok ? 'success' : 'error');
+    FAR.setStatus(`✅ Загружено: ${ok} файлов, ${foldersOk} папок, ${err} ошибок`);
+    FAR.toast(`Загружено ${ok} файлов, ${foldersOk} папок, ${err} ошибок`, err === 0 ? 'success' : 'error');
     return { ok, err };
 };
 

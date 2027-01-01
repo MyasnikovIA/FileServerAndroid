@@ -401,7 +401,7 @@ catch (Exception e) {
 
 ## 8. Ограничения (важно знать)
 
-1. **WebSocket не поддерживается.** `Upgrade` и `Connection` вырезаются, `HttpURLConnection` не умеет `Upgrade`. Если нужно релеить WS — только через отдельный канал (у `FileServerAndroid` есть встроенный WS для videochat, но он не через `/api/proxy`).
+1. **WebSocket не поддерживается.** `Upgrade` и `Connection` вырезаются, `HttpURLConnection` не умеет `Upgrade`. Если нужно релеить WS — потребуется отдельный канал.
 2. **HTTP/2 не поддерживается.** `HttpURLConnection` на Android по умолчанию HTTP/1.1; при target за nginx/h2 клиент получит обычный ответ (nginx downgrade’ит).
 3. **HTTPS к self-signed target — fail.** Прокси не переопределяет `TrustManager`/`HostnameVerifier`. Если target — `https://192.168.x.x:8443` с самоподписанным сертификатом, `forward()` бросит `SSLHandshakeException` → `502`. (Для сравнения: `AndroidBridge.loginRemoteAndSetCookie` **игнорирует** сертификат, потому что это логин-хелпер, а не прокси.)
 4. **Cookie target не сохраняются.** `Set-Cookie` вырезается, `Cookie` запроса тоже не прикладывается автоматически. `X-Proxy-Target-Token` — единственный способ аутентификации на target.

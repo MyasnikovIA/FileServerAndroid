@@ -32,19 +32,6 @@ public class Config {
     public long consoleTimeoutSec = 300;
     public long consoleMaxOutputBytes = 1024 * 1024;
 
-    public boolean hermesEnabled = false;
-    public String hermesTitle = "Hermes Agent";
-    public String hermesIcon  = "☤";
-    public String hermesShell = "";
-    public String hermesCwd   = "";
-    public List<String> hermesCommands = new ArrayList<>();
-    public long hermesStartupDelayMs = 800;
-    public long hermesCommandDelayMs = 300;
-
-    public boolean videoChatEnabled = false;
-    public int videoChatPort = 8081;
-    public String wsGuid = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
-
     public JSONArray autostartAndroid = new JSONArray();
     public JSONArray autostartJs = new JSONArray();
     public JSONArray autostartWm = new JSONArray();
@@ -91,8 +78,20 @@ public class Config {
             return remoteUrl != null && !remoteUrl.isEmpty();
         }
 
+        /**
+         * Share считается открытым (расшаренным для всех), если:
+         *   • явно указано anonymous: true, либо
+         *   • не задан ни один пользователь (users пуст).
+         *
+         * Открытый share виден как авторизованным пользователям, так и анонимам.
+         * Права на чтение/запись/удаление по-прежнему задаются access[].
+         */
+        public boolean isPublic() {
+            return anonymous || users == null || users.isEmpty();
+        }
+
         public boolean visibleTo(String username, boolean anonymousSession) {
-            if (anonymous) return true;
+            if (isPublic()) return true;
             if (anonymousSession) return false;
             return username != null && users.contains(username);
         }
@@ -145,33 +144,6 @@ public class Config {
             cfg.consoleCwd = console.optString("cwd", "");
             cfg.consoleTimeoutSec = console.optLong("timeoutSec", 300);
             cfg.consoleMaxOutputBytes = console.optLong("maxOutputBytes", 1024 * 1024);
-        }
-
-        JSONObject hermes = root.optJSONObject("hermes");
-        if (hermes != null) {
-            cfg.hermesEnabled = hermes.optBoolean("enabled", false);
-            cfg.hermesTitle   = hermes.optString("title", "Hermes Agent").trim();
-            cfg.hermesIcon    = hermes.optString("icon",  "☤").trim();
-            cfg.hermesShell   = hermes.optString("shell", "").trim();
-            cfg.hermesCwd     = hermes.optString("cwd",   "").trim();
-            cfg.hermesStartupDelayMs = hermes.optLong("startupDelayMs", 800);
-            cfg.hermesCommandDelayMs = hermes.optLong("commandDelayMs", 300);
-
-            JSONArray cmds = hermes.optJSONArray("commands");
-            if (cmds != null) {
-                for (int i = 0; i < cmds.length(); i++) {
-                    String c = cmds.optString(i, "").trim();
-                    if (!c.isEmpty()) cfg.hermesCommands.add(c);
-                }
-            }
-        }
-
-        JSONObject vc = root.optJSONObject("videochat");
-        if (vc != null) {
-            cfg.videoChatEnabled = vc.optBoolean("enabled", false);
-            cfg.videoChatPort = vc.optInt("port", 8081);
-            String guid = vc.optString("wsGuid", "").trim();
-            if (!guid.isEmpty()) cfg.wsGuid = guid;
         }
 
         JSONObject ast = root.optJSONObject("autostart");
@@ -286,27 +258,6 @@ public class Config {
             console.put("timeoutSec", consoleTimeoutSec);
             console.put("maxOutputBytes", consoleMaxOutputBytes);
             root.put("console", console);
-        }
-
-        if (hermesEnabled) {
-            JSONObject hermes = new JSONObject();
-            hermes.put("enabled", true);
-            hermes.put("title", hermesTitle);
-            hermes.put("icon", hermesIcon);
-            hermes.put("shell", hermesShell);
-            hermes.put("cwd", hermesCwd);
-            hermes.put("startupDelayMs", hermesStartupDelayMs);
-            hermes.put("commandDelayMs", hermesCommandDelayMs);
-            hermes.put("commands", new JSONArray(hermesCommands));
-            root.put("hermes", hermes);
-        }
-
-        if (videoChatEnabled) {
-            JSONObject vc = new JSONObject();
-            vc.put("enabled", true);
-            vc.put("port", videoChatPort);
-            vc.put("wsGuid", wsGuid);
-            root.put("videochat", vc);
         }
 
         if (autostartAndroid.length() > 0 || autostartJs.length() > 0 || autostartWm.length() > 0) {

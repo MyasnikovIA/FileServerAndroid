@@ -64,27 +64,20 @@ FAR.deleteSelected = async function () {
     });
 
     let ok = 0, err = 0;
-    const deletedIds = new Set();
 
     for (let i = 0; i < filesToDelete.length; i++) {
         if (prog.state.cancelled) break;
         const f = filesToDelete[i];
         prog.update(i, filesToDelete.length, f.path, err);
         try {
-            const d = await ctx.db.get(f._id);
-            await ctx.db.remove(d);
-            deletedIds.add(f._id);
+            // get() перед delete не нужен: remove() работает с id и
+            // считает 404 (уже удалён) успешным результатом.
+            await ctx.db.remove(f._id);
             ok++;
             prog.log(`✅ ${f.path}`, 'ok');
         } catch (e) {
-            if (e.status === 404) {
-                deletedIds.add(f._id);
-                ok++;
-                prog.log(`⏭ ${f.path} — уже удалён`, 'warn');
-            } else {
-                err++;
-                prog.log(`❌ ${f.path}: ${e.message}`, 'err');
-            }
+            err++;
+            prog.log(`❌ ${f.path}: ${e.message}`, 'err');
         }
         prog.update(i + 1, filesToDelete.length, f.path, err);
     }

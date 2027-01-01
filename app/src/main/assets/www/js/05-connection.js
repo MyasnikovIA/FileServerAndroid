@@ -8,12 +8,11 @@
 // трактовалось как успех, WM открывался без дисков.
 //
 // АДАПТАЦИЯ ДЛЯ P2 (Android-клиент):
-//   • Не поддерживаются: console, hermes, videochat, ollama, gpu.
+//   • Не поддерживаются: console, gpu.
 //     Соответствующие модули не загружены в index.html.
-//   • Флаги FAR.consoleEnabled / FAR.videoChatEnabled /
-//     FAR.hermesEnabled явно выставляются в false — их читает
+//   • Флаг FAR.consoleEnabled явно выставляется в false — его читает
 //     09-auth.js, чтобы скрыть несуществующие кнопки тулбара.
-//   • Регистрация WM-приложений 'console'/'hermes' не выполняется.
+//   • Регистрация WM-приложения 'console' не выполняется.
 //   • Прокси-режим (X-Proxy-Target-Token) — сохранён (нужен
 //     Android-клиенту для подключения к внешним FileServer-ам
 //     через текущий origin).
@@ -158,18 +157,12 @@ FAR.connectToDb = async function (cfg) {
     const token  = result.token;
 
     // ============================================================
-    // P2 (Android-клиент): console / hermes / videochat НЕ
-    // поддерживаются — модули не загружены. Флаги явно в false,
-    // чтобы 09-auth.js корректно скрыл кнопки тулбара, а
-    // 05-connection-modal.js / 23-main.js не пытались вызывать
+    // P2 (Android-клиент): console НЕ поддерживается — модуль не
+    // загружен. Флаг явно в false, чтобы 09-auth.js корректно скрыл
+    // кнопку тулбара, а 23-main.js не пытался вызывать
     // несуществующие register*-функции.
     // ============================================================
-    FAR.consoleEnabled   = false;
-    FAR.videoChatEnabled = false;
-    FAR.videoChatPort    = 0;
-    FAR.hermesEnabled    = false;
-    FAR.hermesTitle      = 'Hermes Agent';
-    FAR.hermesIcon       = '☤';
+    FAR.consoleEnabled = false;
 
     FAR.registerServer(originalUrl);
 

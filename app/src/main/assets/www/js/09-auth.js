@@ -34,15 +34,6 @@ FAR.updateAuthUI = function () {
     const btnConsole = document.getElementById('btnConsole');
     if (btnConsole) btnConsole.style.display = FAR.consoleEnabled ? '' : 'none';
 
-    if (typeof FAR._updateHermesButton === 'function') {
-        try { FAR._updateHermesButton(); } catch (e) { /* ignore */ }
-    }
-
-    const btnVideoChat = document.getElementById('btnVideoChat');
-    if (btnVideoChat) btnVideoChat.style.display = FAR.videoChatEnabled ? '' : 'none';
-    const btnBroadcast = document.getElementById('btnBroadcast');
-    if (btnBroadcast) btnBroadcast.style.display = FAR.videoChatEnabled ? '' : 'none';
-
     if (FAR.db && typeof FAR.updateButtons === 'function') {
         FAR.updateButtons();
     }
@@ -87,19 +78,6 @@ FAR.onAuthButton = function () {
     if (typeof FAR.WM !== 'undefined' && typeof FAR.WM.unregisterConsoleApp === 'function') {
         try { FAR.WM.unregisterConsoleApp(); } catch (e) {}
     }
-
-    FAR.hermesEnabled = false;
-    FAR.hermesTitle = 'Hermes Agent';
-    FAR.hermesIcon = '☤';
-    if (typeof FAR.WM !== 'undefined' && typeof FAR.WM.unregisterHermesApp === 'function') {
-        try { FAR.WM.unregisterHermesApp(); } catch (e) {}
-    }
-    if (typeof FAR._updateHermesButton === 'function') {
-        try { FAR._updateHermesButton(); } catch (e) {}
-    }
-
-    FAR.videoChatEnabled = false;
-    FAR.videoChatPort = 8081;
 
     FAR.side.left  = FAR.createSideContext('left');
     FAR.side.right = FAR.createSideContext('right');
