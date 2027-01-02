@@ -82,9 +82,9 @@ FAR.normPath = function (p) {
 /**
  * Нормализует адрес FileServer.
  *
- *   "www.example.com:8080"   → "http://www.example.com:8080"
+ *   "www.example.com:8085"   → "http://www.example.com:8085"
  *   "example.com"            → "http://example.com"
- *   "//example.com:8080"     → "http://example.com:8080"
+ *   "//example.com:8085"     → "http://example.com:8085"
  *   "http://example.com/"    → "http://example.com"
  *   "https://example.com"    → "https://example.com"       (без изменений)
  */

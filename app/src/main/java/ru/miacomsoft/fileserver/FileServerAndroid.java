@@ -61,7 +61,7 @@ public class FileServerAndroid {
 
         config = Config.load(configTemp);
         config.host = "0.0.0.0";
-        config.port = 8080;
+        config.port = 8085;
         config.consoleShell     = "";
         config.consoleCwd       = "";
 
@@ -171,12 +171,12 @@ public class FileServerAndroid {
     }
 
     public String getListenUrl() {
-        int port = (config != null) ? config.port : 8080;
+        int port = (config != null) ? config.port : 8085;
         return actualProtocol + "://" + getLocalIpAddress() + ":" + port;
     }
 
     public String getLocalUrl() {
-        int port = (config != null) ? config.port : 8080;
+        int port = (config != null) ? config.port : 8085;
         return actualProtocol + "://" + getLocalIpAddress() + ":" + port + "/";
     }
 

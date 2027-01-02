@@ -21,7 +21,7 @@
 FAR.getDefaultConn = function () {
     const proto = location.protocol === 'file:' ? 'http:' : location.protocol;
     const host  = location.hostname || '127.0.0.1';
-    return { url:  proto + '//' + host + ':8080', user: '', pass: '' };
+    return { url:  proto + '//' + host + ':8085', user: '', pass: '' };
 };
 
 FAR.loadConnFromLS = function () {

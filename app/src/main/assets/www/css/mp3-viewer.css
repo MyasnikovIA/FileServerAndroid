@@ -103,7 +103,7 @@
     padding: 0;
     z-index: 1;
 }
-.winamp-btn-close:hover { background: #4a2a2a; color: #ff8080; }
+.winamp-btn-close:hover { background: #4a2a2a; color: #ff8085; }
 
 /* --- Дисплей --- */
 .winamp-display {
@@ -345,7 +345,7 @@
 .winamp-pl-item.active { background: #003300; color: #00ff00; }
 
 .winamp-pl-item .pl-num {
-    color: #808080;
+    color: #808580;
     min-width: 26px;
     text-align: right;
     padding-right: 8px;
@@ -358,7 +358,7 @@
 }
 
 .winamp-pl-item .pl-dur {
-    color: #808080;
+    color: #808580;
     padding-left: 8px;
 }
 
@@ -367,7 +367,7 @@
     border-top: 1px solid #333;
     padding: 2px 6px;
     font-size: 10px;
-    color: #8080a0;
+    color: #8085a0;
     font-family: "Courier New", monospace;
 }
 

@@ -17,7 +17,7 @@ import java.util.Set;
 
 public class Config {
 
-    public int port = 8080;
+    public int port = 8085;
     public String host = "0.0.0.0";
     public String webPath = "www";
 

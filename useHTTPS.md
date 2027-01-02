@@ -21,7 +21,7 @@
 
 ## 1. Зачем это нужно
 
-По умолчанию сервер работает по HTTP на `http://<ip>:8080`. Это нормально для локальной сети, но:
+По умолчанию сервер работает по HTTP на `http://<ip>:8085`. Это нормально для локальной сети, но:
 
 - браузеры начинают предупреждать про «небезопасное соединение»;
 - некоторые API (`navigator.clipboard`, `Service Worker`, `getUserMedia`, `crypto.subtle`) **не работают** вне «secure context» (HTTPS или `localhost`);
@@ -66,7 +66,7 @@
     - macOS: `brew install openssl` (системный `openssl` от Apple — LibreSSL, тоже подходит, но без `-addext`).
     - Linux: пакет `openssl`.
 - **Android 8.0+** на устройстве (TLS 1.3 в клиентском стеке — с Android 10+; TLS 1.2 работает и на 8.0).
-- Портал `8080` доступен в локальной сети / проброшен, если нужен внешний доступ.
+- Портал `8085` доступен в локальной сети / проброшен, если нужен внешний доступ.
 
 ---
 
@@ -197,7 +197,7 @@ app/src/main/assets/certs/keystore.p12
   ```
 - Или любым файловым менеджером (MTP, FTP, загрузка через веб-интерфейс).
 - Или прямо через этот же сервер по HTTP:
-  `http://<ip>:8080/api/write?path=certs/keystore.p12` — но сначала нужно, чтобы сервер уже работал по HTTP.
+  `http://<ip>:8085/api/write?path=certs/keystore.p12` — но сначала нужно, чтобы сервер уже работал по HTTP.
 
 ### Важное правило `ProjectInitializer.modifyConfig()`
 
@@ -259,9 +259,9 @@ app/src/main/assets/certs/keystore.p12
 ```
 FileServerAndroid: HTTPS enabled, keystore: /sdcard/FileServerAndroid/certs/keystore.p12
 SslHelper: SSLContext created from /sdcard/FileServerAndroid/certs/keystore.p12 (using full BouncyCastle)
-FileServerAndroid: Starting HTTPS server on /0.0.0.0:8080
-FileServerAndroid: Started on https://0.0.0.0:8080, web=/sdcard/FileServerAndroid/www
-FileServerService: Server started: https://<ip>:8080 (local: https://<ip>:8080)
+FileServerAndroid: Starting HTTPS server on /0.0.0.0:8085
+FileServerAndroid: Started on https://0.0.0.0:8085, web=/sdcard/FileServerAndroid/www
+FileServerService: Server started: https://<ip>:8085 (local: https://<ip>:8085)
 ```
 
 `getListenUrl()` теперь вернёт `https://...` — именно этот URL будет виден в уведомлении и его откроет `MainActivity`.
@@ -274,30 +274,30 @@ FileServerService: Server started: https://<ip>:8080 (local: https://<ip>:8080)
 
 ```bash
 # 1. TLS-хендшейк проходит
-openssl s_client -connect 192.168.15.191:8080 -showcerts </dev/null
+openssl s_client -connect 192.168.15.191:8085 -showcerts </dev/null
 # Должно быть: "Verify return code: 18 (self signed certificate)" — нормально для self-signed
 
 # 2. Сертификат читается
-openssl s_client -connect 192.168.15.191:8080 -showcerts </dev/null 2>/dev/null \
+openssl s_client -connect 192.168.15.191:8085 -showcerts </dev/null 2>/dev/null \
     | openssl x509 -noout -subject -dates -ext subjectAltName
 
 # 3. Сервер отвечает
-curl -k https://192.168.15.191:8080/api/whoami
+curl -k https://192.168.15.191:8085/api/whoami
 # ожидаемо: {"anonymous":true,...}
 
 # 4. Логин и файлы
-curl -k -c jar.txt -X POST https://192.168.15.191:8080/api/login \
+curl -k -c jar.txt -X POST https://192.168.15.191:8085/api/login \
     -H 'Content-Type: application/json' \
     -d '{"user":"admin","pass":"admin"}'
 
-curl -k -b jar.txt 'https://192.168.15.191:8080/api/list?path='
+curl -k -b jar.txt 'https://192.168.15.191:8085/api/list?path='
 ```
 
 Флаг `-k` (или `--insecure`) обязателен для self-signed. Без `-k` будет ошибка `SSL certificate problem: self-signed certificate`.
 
 ### С Android-устройства
 
-Открой приложение. `MainActivity` загрузит `https://<ip>:8080/`. Внутри WebView ошибка сертификата **проигнорируется** — `onReceivedSslError` вызывает `handler.proceed()`:
+Открой приложение. `MainActivity` загрузит `https://<ip>:8085/`. Внутри WebView ошибка сертификата **проигнорируется** — `onReceivedSslError` вызывает `handler.proceed()`:
 
 ```java
 // MainActivity.java и BrowserActivity.java
@@ -310,7 +310,7 @@ public void onReceivedSslError(WebView view, SslErrorHandler handler, SslError e
 
 ### С удалённого браузера (Chrome, Firefox, Safari)
 
-1. Открыть `https://<ip>:8080/`.
+1. Открыть `https://<ip>:8085/`.
 2. Chrome/Edge: **«Дополнительно» → «Перейти на <ip> (небезопасно)»**.
 3. Firefox: **«Дополнительно» → «Принять риск и продолжить»**.
 4. Safari: **«Посетить этот веб-сайт»**.
@@ -427,5 +427,5 @@ adb shell am force-stop ru.miacomsoft.fileserver
 adb shell am start -n ru.miacomsoft.fileserver/.MainActivity
 
 # 5. Проверить
-curl -k https://192.168.15.191:8080/api/whoami
+curl -k https://192.168.15.191:8085/api/whoami
 ```

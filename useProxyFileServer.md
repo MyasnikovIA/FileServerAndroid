@@ -4,16 +4,16 @@
 
 `ProxyHandler` — прозрачный **прямой HTTP-прокси**, встроенный в `FileServerAndroid`. Он позволяет клиенту, подключённому к этому серверу, отправлять запросы на **другие** HTTP-серверы через этот сервер, не раскрывая своих учётных данных целевого сервера.
 
-Типичный сценарий: приложение (WebView или удалённый браузер) подключено к **локальному** `FileServerAndroid` (`http://127.0.0.1:8080`), а с его помощью обращается к **удалённому** `FileServerAndroid` (`http://192.168.15.191:8080`), который может быть недоступен напрямую (NAT, firewall, CORS, mixed-content).
+Типичный сценарий: приложение (WebView или удалённый браузер) подключено к **локальному** `FileServerAndroid` (`http://127.0.0.1:8085`), а с его помощью обращается к **удалённому** `FileServerAndroid` (`http://192.168.15.191:8085`), который может быть недоступен напрямую (NAT, firewall, CORS, mixed-content).
 
 ```
-Клиент ─── http://proxy:8080/api/proxy/<b64(http://target:8080)>/api/list
+Клиент ─── http://proxy:8085/api/proxy/<b64(http://target:8085)>/api/list
                │
                ▼
-        ProxyHandler (на proxy:8080)
+        ProxyHandler (на proxy:8085)
                │  расшифровывает target, подставляет target-токен
                ▼
-         http://target:8080/api/list
+         http://target:8085/api/list
                │
                ▼
         Прокси возвращает ответ как есть
@@ -73,10 +73,10 @@ targetBase = new String(Base64.getUrlDecoder().decode(padded), UTF_8);
 ```
 GET /api/proxy/aHR0cDovLzE5Mi4xNjguMTUuMTkxOjgwODA/api/list?path=Family
                                          ▲
-                                         └ base64url("http://192.168.15.191:8080")
+                                         └ base64url("http://192.168.15.191:8085")
 ```
 
-→ Прокси сделает `GET http://192.168.15.191:8080/api/list?path=Family`.
+→ Прокси сделает `GET http://192.168.15.191:8085/api/list?path=Family`.
 
 ---
 
@@ -452,17 +452,17 @@ Push/pull/relay **не** используют `/api/proxy`. Они ходят н
 
 ```bash
 # Закодировать target
-TARGET=$(printf 'http://192.168.15.191:8080' | base64 | tr '+/' '-_' | tr -d '=')
+TARGET=$(printf 'http://192.168.15.191:8085' | base64 | tr '+/' '-_' | tr -d '=')
 # → aHR0cDovLzE5Mi4xNjguMTUuMTkxOjgwODA
 
 # Логин на target (получить target-токен)
-TOKEN=$(curl -s -X POST "http://127.0.0.1:8080/api/proxy/$TARGET/api/login" \
+TOKEN=$(curl -s -X POST "http://127.0.0.1:8085/api/proxy/$TARGET/api/login" \
     -H "Authorization: Bearer <LOCAL_TOKEN>" \
     -H 'Content-Type: application/json' \
     -d '{"user":"admin","pass":"secret"}' | jq -r .token)
 
 # Листинг target через прокси
-curl "http://127.0.0.1:8080/api/proxy/$TARGET/api/list?path=" \
+curl "http://127.0.0.1:8085/api/proxy/$TARGET/api/list?path=" \
     -H "Authorization: Bearer <LOCAL_TOKEN>" \
     -H "X-Proxy-Target-Token: $TOKEN"
 ```
@@ -470,7 +470,7 @@ curl "http://127.0.0.1:8080/api/proxy/$TARGET/api/list?path=" \
 ### 10.2. Скачивание файла
 
 ```bash
-curl "http://127.0.0.1:8080/api/proxy/$TARGET/api/read?path=Files/report.pdf" \
+curl "http://127.0.0.1:8085/api/proxy/$TARGET/api/read?path=Files/report.pdf" \
     -H "Authorization: Bearer <LOCAL_TOKEN>" \
     -H "X-Proxy-Target-Token: $TOKEN" \
     --output report.pdf
@@ -481,7 +481,7 @@ Range-запросы работают «сквозняком»: `Range` не в 
 ### 10.3. SSE через прокси
 
 ```bash
-curl -N "http://127.0.0.1:8080/api/proxy/$TARGET/api/events" \
+curl -N "http://127.0.0.1:8085/api/proxy/$TARGET/api/events" \
     -H "Authorization: Bearer <LOCAL_TOKEN>" \
     -H "X-Proxy-Target-Token: $TOKEN"
 # event: ready
@@ -495,7 +495,7 @@ curl -N "http://127.0.0.1:8080/api/proxy/$TARGET/api/events" \
 ### 10.4. Использование в JS
 
 ```javascript
-const target = btoa('http://192.168.15.191:8080')
+const target = btoa('http://192.168.15.191:8085')
     .replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
 const res = await fetch(`/api/proxy/${target}/api/list?path=`, {
     headers: {

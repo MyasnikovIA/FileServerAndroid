@@ -47,7 +47,7 @@ import java.util.List;
 
 public class MainActivity extends AppCompatActivity {
     private static final String TAG = "MainActivity";
-    private String currentLocalUrl = "http://127.0.0.1:8080/";
+    private String currentLocalUrl = "http://127.0.0.1:8085/";
     private static final int REQ_FILE_CHOOSER = 1001;
     private static final String LAUNCH_MARKER = "__LAUNCH_APP__|";
     private static final long RELOAD_MIN_INTERVAL_MS = 5000L;
@@ -163,7 +163,7 @@ public class MainActivity extends AppCompatActivity {
     private void openNativeBrowser() {
         String url = FileServerService.isRunning()
                 ? FileServerService.getLocalUrl()
-                : "http://127.0.0.1:8080/";
+                : "http://127.0.0.1:8085/";
 
         Intent intent = new Intent(this, BrowserActivity.class);
         intent.putExtra(BrowserActivity.EXTRA_URL, url);

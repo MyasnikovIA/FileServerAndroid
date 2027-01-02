@@ -400,7 +400,7 @@ FAR.WM._mountMp3Player = async function (win, props) {
         '<div style="flex:1;min-height:100px;display:flex;flex-direction:column;background:#1a1a1a;border:1px solid #000;border-radius:3px;overflow:hidden;">' +
         '<div style="background:linear-gradient(180deg,#3a3a5a,#1a1a3a);padding:3px 8px;font-size:10px;font-weight:bold;color:#a0a0d0;letter-spacing:2px;border-bottom:1px solid #000;">PLAYLIST</div>' +
         '<div id="wmp3Playlist" style="flex:1;overflow-y:auto;background:#000;font-family:\'Courier New\',monospace;font-size:12px;color:#00cc00;padding:2px 0;"></div>' +
-        '<div id="wmp3PlInfo" style="background:#1a1a1a;border-top:1px solid #333;padding:3px 8px;font-size:10px;color:#8080a0;font-family:\'Courier New\',monospace;">0 треков</div>' +
+        '<div id="wmp3PlInfo" style="background:#1a1a1a;border-top:1px solid #333;padding:3px 8px;font-size:10px;color:#8085a0;font-family:\'Courier New\',monospace;">0 треков</div>' +
         '</div>' +
         '</div>' +
         '</div>';
@@ -625,9 +625,9 @@ FAR.WM._mountMp3Player = async function (win, props) {
                 (isSel ? 'background:#0a2a3a;outline:1px solid #4aa3ff;outline-offset:-1px;' : '');
 
             row.innerHTML =
-                '<span style="color:#808080;min-width:30px;text-align:right;padding-right:8px;">' + (idx + 1) + '.</span>' +
+                '<span style="color:#808580;min-width:30px;text-align:right;padding-right:8px;">' + (idx + 1) + '.</span>' +
                 '<span style="flex:1;overflow:hidden;text-overflow:ellipsis;">' + FAR.escapeHtml(entry.name) + '</span>' +
-                '<span style="color:#808080;padding-left:8px;">' + (entry.dur || '--:--') + '</span>';
+                '<span style="color:#808580;padding-left:8px;">' + (entry.dur || '--:--') + '</span>';
 
             row.onclick = function (e) {
                 if (e.shiftKey && S.anchorIdx >= 0) {

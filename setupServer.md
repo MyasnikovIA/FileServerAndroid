@@ -14,12 +14,12 @@
 
 ### 1.1. Адрес сервера
 
-Сервер стартует на `0.0.0.0:8080` (порт и хост на Android **жёстко переопределяются** в `FileServerAndroid.start()`, значения из `config.json → http` игнорируются).
+Сервер стартует на `0.0.0.0:8085` (порт и хост на Android **жёстко переопределяются** в `FileServerAndroid.start()`, значения из `config.json → http` игнорируются).
 
 Сразу после запуска `FileServerService` пишет в уведомление:
 
 ```
-FileServer работает: http://192.168.15.191:8080
+FileServer работает: http://192.168.15.191:8085
 ```
 
 Этот URL — `<схема>://<ip>:<port>` — виден:
@@ -33,7 +33,7 @@ FileServer работает: http://192.168.15.191:8080
 Открыть приложение `FileServerAndroid`. Оно:
 
 1. Запускает сервис.
-2. Открывает `http://127.0.0.1:8080/` в WebView.
+2. Открывает `http://127.0.0.1:8085/` в WebView.
 3. Внутри WebView доступен `window.AndroidBridge` (см. `README.md`).
 
 ### 1.3. Удалённо (с другого устройства в той же сети)
@@ -41,32 +41,32 @@ FileServer работает: http://192.168.15.191:8080
 На ПК / планшете / другом телефоне открыть в браузере:
 
 ```
-http://192.168.15.191:8080/
+http://192.168.15.191:8085/
 ```
 
 (IP заменить на тот, что в уведомлении).
 
-Для внешнего доступа — проброс порта 8080 на роутере или VPN (WireGuard / Tailscale).
+Для внешнего доступа — проброс порта 8085 на роутере или VPN (WireGuard / Tailscale).
 
 ### 1.4. Через API (curl / fetch)
 
 ```bash
 # Проверить, что сервер жив
-curl http://192.168.15.191:8080/api/whoami
+curl http://192.168.15.191:8085/api/whoami
 # → {"anonymous":true,"username":null}
 
 # Логин (Basic-аутентификация при первом запросе)
-curl -c jar.txt -X POST http://192.168.15.191:8080/api/login \
+curl -c jar.txt -X POST http://192.168.15.191:8085/api/login \
      -H 'Content-Type: application/json' \
      -d '{"user":"admin","pass":"admin"}'
 # → {"ok":true,"token":"<TOKEN>","user":"admin",...}
 
 # Дальше — с cookie
-curl -b jar.txt 'http://192.168.15.191:8080/api/list?path='
+curl -b jar.txt 'http://192.168.15.191:8085/api/list?path='
 
 # Или с Bearer-токеном
 curl -H "Authorization: Bearer <TOKEN>" \
-     'http://192.168.15.191:8080/api/list?path='
+     'http://192.168.15.191:8085/api/list?path='
 ```
 
 ### 1.5. Способы передачи учётных данных
@@ -126,7 +126,7 @@ Set-Cookie: filebd_token=<TOKEN>; Path=/; Max-Age=86400; SameSite=Lax
 ### 1.7. Logout
 
 ```bash
-curl -X POST http://<ip>:8080/api/logout \
+curl -X POST http://<ip>:8085/api/logout \
      -H "Authorization: Bearer <TOKEN>"
 ```
 
@@ -242,7 +242,7 @@ Share с `"name": ""` — **корневой**. `VirtualResolver` использ
 Смена пароля **через веб**:
 
 ```bash
-curl -X POST http://<ip>:8080/api/change-password \
+curl -X POST http://<ip>:8085/api/change-password \
      -H "Authorization: Bearer <TOKEN>" \
      -H 'Content-Type: application/json' \
      -d '{"oldPassword":"old","newPassword":"new"}'
@@ -479,7 +479,7 @@ WM-приложение **«Смена пароля»** (`65-change-password.js`
 ]
 ```
 
-Раздавай ссылки вида `http://<ip>:8080/api/public/dist/app-release.apk` — клиенты скачают без логина.
+Раздавай ссылки вида `http://<ip>:8085/api/public/dist/app-release.apk` — клиенты скачают без логина.
 
 ### 5.4. Два shares с разными правами
 
@@ -509,7 +509,7 @@ WM-приложение **«Смена пароля»** (`65-change-password.js`
 ### 6.1. Кто я сейчас
 
 ```bash
-curl -s http://<ip>:8080/api/whoami
+curl -s http://<ip>:8085/api/whoami
 # {"anonymous":true,"username":null}                 — не залогинен
 # {"anonymous":false,"username":"admin","quotaMb":-1,"console":false} — залогинен
 ```
@@ -517,7 +517,7 @@ curl -s http://<ip>:8080/api/whoami
 ### 6.2. Что видно
 
 ```bash
-curl -s -b jar.txt http://<ip>:8080/api/info | jq
+curl -s -b jar.txt http://<ip>:8085/api/info | jq
 ```
 
 Ответ `shares[]` — **только видимые** текущей сессии:
@@ -541,7 +541,7 @@ curl -s -b jar.txt http://<ip>:8080/api/info | jq
 ### 6.3. Что внутри
 
 ```bash
-curl -s -b jar.txt 'http://<ip>:8080/api/list?path=Family'
+curl -s -b jar.txt 'http://<ip>:8085/api/list?path=Family'
 ```
 
 Ошибки:
@@ -556,7 +556,7 @@ curl -s -b jar.txt 'http://<ip>:8080/api/list?path=Family'
 ### 6.4. Квоты
 
 ```bash
-curl -s -b jar.txt http://<ip>:8080/api/whoami | jq '.quotaMb, .userUsedBytes'
+curl -s -b jar.txt http://<ip>:8085/api/whoami | jq '.quotaMb, .userUsedBytes'
 ```
 
 Ответ `507` при записи:
@@ -607,7 +607,7 @@ adb logcat -s FileServerAndroid FileServerService ApiHandler AuthService
 3. **`delete` через `move`:** `move` срабатывает от имени того, кто вызвал, — проверяй, что у пользователя есть `delete` на источнике, а не только `write` на приёмнике (это уже делает `handleMove`).
 4. **Пароли — открытым текстом** в `config.json`. Смени дефолтный `admin/admin` сразу.
 5. **`?user=&pass=` в URL** — попадает в логи браузера и сервера. Только для одноразовых скриптов.
-6. **Проброс порта наружу** — используй HTTPS (см. отдельную инструкцию), длинные пароли и, по возможности, VPN вместо `8080` наружу.
+6. **Проброс порта наружу** — используй HTTPS (см. отдельную инструкцию), длинные пароли и, по возможности, VPN вместо `8085` наружу.
 7. **Токен TTL = 24 часа**, хранится в памяти → перезапуск сервиса инвалидирует все сессии. Это фича, а не баг.
 
 ---
@@ -617,7 +617,7 @@ adb logcat -s FileServerAndroid FileServerService ApiHandler AuthService
 **Подключиться:**
 
 ```
-http://<ip>:8080/          — в браузере
+http://<ip>:8085/          — в браузере
 POST /api/login {user,pass} — API
 ```
 
@@ -641,8 +641,8 @@ POST /api/login {user,pass} — API
 **Проверить:**
 
 ```bash
-curl -b jar.txt http://<ip>:8080/api/whoami
-curl -b jar.txt 'http://<ip>:8080/api/list?path=Alice'
+curl -b jar.txt http://<ip>:8085/api/whoami
+curl -b jar.txt 'http://<ip>:8085/api/list?path=Alice'
 ```
 
 Изменения подхватываются автоматически через ~2 секунды. Перезапуск нужен только при смене порта/HTTPS/`web`.
@@ -698,7 +698,7 @@ reloadConfig();                   // ← перечитываем
 Если ты меняешь что-то из этого списка, `reloadConfig()` **явно копирует старые значения** обратно в новую конфигурацию и пишет в `logcat` предупреждение, например:
 
 ```
-reloadConfig: http.port change (8080 → 9090) requires full restart — keeping 8080
+reloadConfig: http.port change (8085 → 9090) requires full restart — keeping 8085
 ```
 
 Сервер продолжает работать с прежними значениями. Чтобы применить — останови сервис и запусти заново:
@@ -782,7 +782,7 @@ adb shell am start -n ru.miacomsoft.fileserver/.MainActivity
 3. **`delete` через `move`:** `move` срабатывает от имени того, кто вызвал, — проверяй, что у пользователя есть `delete` на источнике, а не только `write` на приёмнике (это уже делает `handleMove`).
 4. **Пароли — открытым текстом** в `config.json`. Смени дефолтный `admin/admin` сразу.
 5. **`?user=&pass=` в URL** — попадает в логи браузера и сервера. Только для одноразовых скриптов.
-6. **Проброс порта наружу** — используй HTTPS (см. отдельную инструкцию), длинные пароли и, по возможности, VPN вместо `8080` наружу.
+6. **Проброс порта наружу** — используй HTTPS (см. отдельную инструкцию), длинные пароли и, по возможности, VPN вместо `8085` наружу.
 7. **Токен TTL = 24 часа**, хранится в памяти → перезапуск сервиса инвалидирует все сессии. Это фича, а не баг.
 8. **Горячая перезагрузка `users[]`** применяется без перезапуска — если ты случайно удалил пользователя из `config.json` и сохранил, его сессия инвалидируется через ~2 секунды. Отменить это можно, только вернув запись обратно (тоже горячо).
 
@@ -793,7 +793,7 @@ adb shell am start -n ru.miacomsoft.fileserver/.MainActivity
 **Подключиться:**
 
 ```
-http://<ip>:8080/           — в браузере
+http://<ip>:8085/           — в браузере
 POST /api/login {user,pass} — API
 ```
 
@@ -817,8 +817,8 @@ POST /api/login {user,pass} — API
 **Проверить:**
 
 ```bash
-curl -b jar.txt http://<ip>:8080/api/whoami
-curl -b jar.txt 'http://<ip>:8080/api/list?path=Alice'
+curl -b jar.txt http://<ip>:8085/api/whoami
+curl -b jar.txt 'http://<ip>:8085/api/list?path=Alice'
 ```
 
 **Горячая перезагрузка:**

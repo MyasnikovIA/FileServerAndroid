@@ -1,7 +1,7 @@
 # FileServerAndroid (MVP)
 
 HTTP/HTTPS файловый сервер, работающий **прямо на Android-устройстве**.
-Приложение поднимает локальный веб-сервер (`http://<ip>:8080`) и предоставляет
+Приложение поднимает локальный веб-сервер (`http://<ip>:8085`) и предоставляет
 полноценный веб-интерфейс: оконный менеджер (WM), просмотрщики файлов,
 эмуляторы, автозапуск приложений и многое другое.
 
@@ -40,8 +40,8 @@ HTTP/HTTPS файловый сервер, работающий **прямо на
 
 ### Сервер
 
-- HTTP/HTTPS на порту `8080` (порт и хост задаются в `config.json`, на Android
-  жёстко переопределяются на `0.0.0.0:8080`).
+- HTTP/HTTPS на порту `8085` (порт и хост задаются в `config.json`, на Android
+  жёстко переопределяются на `0.0.0.0:8085`).
 - Полностью **самописная реализация** `com.sun.net.httpserver`
   (`HttpServer`, `HttpsServer`, `HttpExchange`, …) — не тянет JDK-зависимостей,
   работает на Android ART.
@@ -133,11 +133,11 @@ HTTP/HTTPS файловый сервер, работающий **прямо на
 ```
 ┌─────────────────────────────────────────────────────────┐
 │  MainActivity (WebView, immersive)                       │
-│    └─ http://127.0.0.1:8080/  ─────────────┐             │
+│    └─ http://127.0.0.1:8085/  ─────────────┐             │
 │  BrowserActivity (полноценный WebView-браузер)│            │
 │  FileServerService (foreground, dataSync)    │            │
 │    └─ FileServerAndroid.start()              │            │
-│         ├─ HttpServer/HttpsServer :8080      │            │
+│         ├─ HttpServer/HttpsServer :8085      │            │
 │         ├─ FileServer (static registry)      │            │
 │         ├─ Config, TokenService, QuotaService│            │
 │         ├─ RootHandler → StaticHandler       │            │
@@ -179,6 +179,12 @@ HTTP/HTTPS файловый сервер, работающий **прямо на
 - Android Studio (AGP 8+, JDK 17).
 - BouncyCastle (`org.bouncycastle:bcprov-jdk18on`).
 
+В Android Studio: **Settings → Build, Execution, Deployment → Build Tools →
+Gradle → Gradle JDK** должен быть выбран **JDK 17**. Встроенный JBR 25
+несовместим с Gradle 8.14.5 / AGP 8.0.2 (ошибка `JdkImageTransform` /
+`jlink.exe`). В проекте `gradle.properties` уже задан
+`org.gradle.java.home` на JDK 17.
+
 ---
 
 ## Сборка и установка
@@ -201,7 +207,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 1. Запросит «Доступ ко всем файлам» (`ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION`).
 2. Создаст каталог `/sdcard/FileServerAndroid/`.
 3. Скопирует туда `www/`, `certs/`, `config.json`.
-4. Запустит foreground-сервис и откроет `http://127.0.0.1:8080/`
+4. Запустит foreground-сервис и откроет `http://127.0.0.1:8085/`
    во встроенном WebView.
 
 ---
@@ -210,10 +216,10 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 1. **Разрешения.** Приложение не запустит сервис, пока не выдано
    `MANAGE_EXTERNAL_STORAGE`. Кнопка «Разрешить» откроет системные настройки.
-2. **Порт.** По умолчанию `8080`. Если занят — сервис не стартует,
+2. **Порт.** По умолчанию `8085`. Если занят — сервис не стартует,
    в `logcat` будет `Address already in use`.
 3. **URL для удалённого доступа.** Отображается в уведомлении
-   foreground-сервиса: `http://<ip>:8080/`.
+   foreground-сервиса: `http://<ip>:8085/`.
 4. **Логин.** По умолчанию в `config.json` обычно есть пользователь
    `admin` — пароль задаётся там же. Если `users` пуст — работает
    только анонимный доступ (в соответствии с `anonymous` у share'ов).
@@ -232,7 +238,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```jsonc
 {
   "http": {
-    "port": 8080,
+    "port": 8085,
     "host": "0.0.0.0"
   },
   "https": {
@@ -288,7 +294,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 | Поле | Описание |
 |---|---|
-| `http.port`, `http.host` | Порт и адрес. На Android принудительно `0.0.0.0:8080`. |
+| `http.port`, `http.host` | Порт и адрес. На Android принудительно `0.0.0.0:8085`. |
 | `https.enabled` | Включить HTTPS. Если keystore отсутствует или битый — автоматический откат на HTTP с записью в logcat. |
 | `https.keystore`, `https.password` | PKCS#12-файл и пароль. |
 | `web` | Каталог статики. `ProjectInitializer` подставляет абсолютный путь. |
@@ -323,7 +329,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 ## REST API
 
-Базовый URL: `http://<ip>:8080`. Все ответы — `application/json; charset=utf-8`,
+Базовый URL: `http://<ip>:8085`. Все ответы — `application/json; charset=utf-8`,
 ошибки — `{ "error": "...", "status": N }`.
 
 ### Аутентификация

@@ -282,7 +282,7 @@ public class BrowserActivity extends AppCompatActivity {
         if (input.startsWith("//")) return "https:" + input;
 
         if (input.matches("^[^\\s/]+\\.[^\\s/]+.*") && !input.contains(" ")) {
-            // Если явно указан порт 8080 или локальный IP, пробуем http://
+            // Если явно указан порт 8085 или локальный IP, пробуем http://
             if (input.matches(".*:\\d+.*") || input.matches("^(\\d{1,3}\\.){3}\\d{1,3}.*")) {
                 return "http://" + input;
             }

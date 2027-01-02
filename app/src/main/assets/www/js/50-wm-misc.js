@@ -10,7 +10,7 @@ FAR.WM._mountConnectionUI = function (win) {
         'Подключение к удалённому рабочему столу FileServer.<br>' +
         '<small style="color:#a6adc8;">Введите адрес сервера (HTTP/HTTPS), логин и пароль.</small></div>' +
         '<label style="font-size:12px;color:#a6adc8;">Адрес FileServer' +
-        '<input id="wm-rdUrl" type="text" placeholder="https://... или http://ip:8080" style="width:100%;margin-top:4px;padding:8px;background:#313244;border:1px solid #45475a;border-radius:5px;color:#cdd6f4;font-family:monospace;"></label>' +
+        '<input id="wm-rdUrl" type="text" placeholder="https://... или http://ip:8085" style="width:100%;margin-top:4px;padding:8px;background:#313244;border:1px solid #45475a;border-radius:5px;color:#cdd6f4;font-family:monospace;"></label>' +
         '<label style="font-size:12px;color:#a6adc8;">Имя пользователя' +
         '<input id="wm-rdUser" type="text" placeholder="admin" style="width:100%;margin-top:4px;padding:8px;background:#313244;border:1px solid #45475a;border-radius:5px;color:#cdd6f4;font-family:monospace;"></label>' +
         '<label style="font-size:12px;color:#a6adc8;">Пароль' +
