@@ -9,7 +9,10 @@ FAR.WM.registerApp = function (def) {
 };
 
 FAR.WM.getApps = function () {
-    return Object.values(FAR.WM._apps);
+    return Object.values(FAR.WM._apps).filter(function (a) {
+        if (a && a.adminOnly && !(FAR.isAdmin && FAR.isAdmin())) return false;
+        return true;
+    });
 };
 
 FAR.WM.getApp = function (id) {
@@ -21,6 +24,10 @@ FAR.WM.openApp = async function (appId, opts) {
     const def = FAR.WM.getApp(appId);
     if (!def) {
         FAR.toast('Приложение не найдено: ' + appId, 'error');
+        return null;
+    }
+    if (def.adminOnly && !(FAR.isAdmin && FAR.isAdmin())) {
+        FAR.toast('Доступно только администратору', 'warning');
         return null;
     }
 

@@ -27,7 +27,8 @@
       "name": "admin",
       "password": "admin",
       "quota": -1,
-      "console": false
+      "console": false,
+      "admin": true
     }
   ],
   "shares": [

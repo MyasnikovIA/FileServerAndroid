@@ -22,6 +22,7 @@ public class FileServer {
     private static volatile StaticHandler staticHandler;
     private static volatile RootHandler rootHandler;
     private static volatile Path configPath;
+    private static volatile FileServerAndroid androidInstance;
     static final Map<String, SseConnection> sseClients = new ConcurrentHashMap<>();
     private static volatile ServerCopyService serverCopy;
 
@@ -29,6 +30,7 @@ public class FileServer {
 
     static void bind(FileServerAndroid inst, Path cfgPath) {
         configPath = cfgPath;
+        androidInstance = inst;
         config = inst.config();
         tokens = inst.tokens();
         auth = inst.auth();
@@ -49,6 +51,7 @@ public class FileServer {
         staticHandler = null;
         rootHandler = null;
         configPath = null;
+        androidInstance = null;
         serverCopy = null;
         AndroidBridge.setContext(null);
         sseClients.clear();
@@ -62,6 +65,12 @@ public class FileServer {
     static RootHandler rootHandler() { return rootHandler; }
     static StaticHandler staticHandler() { return staticHandler; }
     static Path configPath() { return configPath; }
+
+    /** Применить config.json сразу, без ожидания 2-секундного watcher. */
+    static void reloadConfigNow() {
+        FileServerAndroid inst = androidInstance;
+        if (inst != null) inst.reloadConfigNow();
+    }
 
     static void broadcastEvent(String event, String data) {
         for (Map.Entry<String, SseConnection> e : sseClients.entrySet()) {

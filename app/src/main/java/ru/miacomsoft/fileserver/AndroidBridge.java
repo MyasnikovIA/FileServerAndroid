@@ -3,6 +3,8 @@ package ru.miacomsoft.fileserver;
 import android.app.Activity;
 import android.app.ActivityOptions;
 import android.app.PendingIntent;
+import android.Manifest;
+import android.app.role.RoleManager;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
@@ -14,8 +16,12 @@ import android.graphics.Canvas;
 import android.graphics.drawable.Drawable;
 import android.net.Uri;
 import android.os.Build;
+import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.PowerManager;
+import android.os.storage.StorageManager;
+import android.os.storage.StorageVolume;
 import android.provider.Settings;
 import android.util.Base64;
 import android.util.Log;
@@ -43,6 +49,7 @@ import java.net.SocketTimeoutException;
 import java.net.URL;
 import java.net.UnknownHostException;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -572,6 +579,269 @@ public class AndroidBridge {
             return true;
         } catch (Exception ignored) {}
         return false;
+    }
+
+    // ============================================================
+    // Права Android и настройки сервера (только локально)
+    // ============================================================
+
+    /**
+     * Открывает запрос доступа ко всем файлам. На Android 11+ —
+     * системный экран MANAGE_EXTERNAL_STORAGE, на старых версиях —
+     * обычный запрос READ/WRITE_EXTERNAL_STORAGE через MainActivity.
+     */
+    @JavascriptInterface
+    public boolean requestFileAccess() {
+        if (activity == null) return false;
+        activity.runOnUiThread(() -> {
+            try {
+                if (Build.VERSION.SDK_INT >= 30) {
+                    Intent i = new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION);
+                    i.setData(Uri.parse("package:" + context.getPackageName()));
+                    i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    activity.startActivity(i);
+                } else if (activity instanceof MainActivity) {
+                    ((MainActivity) activity).requestPermissions();
+                } else {
+                    Intent i = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+                    i.setData(Uri.parse("package:" + context.getPackageName()));
+                    i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    activity.startActivity(i);
+                }
+            } catch (Exception e) {
+                Log.e(TAG, "requestFileAccess failed", e);
+                try {
+                    Intent fallback = new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION);
+                    fallback.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    activity.startActivity(fallback);
+                } catch (Exception ignored) {}
+            }
+        });
+        return true;
+    }
+
+    /**
+     * Автозапуск: запрос исключения из battery optimization + попытка
+     * открыть фирменные настройки автозапуска производителя.
+     */
+    @JavascriptInterface
+    public boolean openAutostartSettings() {
+        if (activity == null) return false;
+        activity.runOnUiThread(() -> {
+            try {
+                if (!isIgnoringBatteryOptimizationsContext(context)) {
+                    Intent i = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
+                    i.setData(Uri.parse("package:" + context.getPackageName()));
+                    i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    activity.startActivity(i);
+                    return;
+                }
+            } catch (Exception e) {
+                Log.w(TAG, "battery optimization request unavailable: " + e.getMessage());
+            }
+
+            ComponentName[] vendorScreens = new ComponentName[] {
+                    new ComponentName("com.miui.securitycenter",
+                            "com.miui.permcenter.autostart.AutoStartManagementActivity"),
+                    new ComponentName("com.huawei.systemmanager",
+                            "com.huawei.systemmanager.startupmgr.ui.StartupNormalAppListActivity"),
+                    new ComponentName("com.huawei.systemmanager",
+                            "com.huawei.systemmanager.optimize.process.ProtectActivity"),
+                    new ComponentName("com.coloros.safecenter",
+                            "com.coloros.safecenter.permission.startup.StartupAppListActivity"),
+                    new ComponentName("com.oppo.safe",
+                            "com.oppo.safe.permission.startup.StartupAppListActivity"),
+                    new ComponentName("com.vivo.permissionmanager",
+                            "com.vivo.permissionmanager.activity.BgUpgradeActivity")
+            };
+            for (ComponentName cn : vendorScreens) {
+                try {
+                    Intent i = new Intent();
+                    i.setComponent(cn);
+                    i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    activity.startActivity(i);
+                    return;
+                } catch (Exception ignored) { /* try next */ }
+            }
+
+            try {
+                Intent i = new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS);
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                activity.startActivity(i);
+                return;
+            } catch (Exception ignored) {}
+            try {
+                Intent i = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+                i.setData(Uri.parse("package:" + context.getPackageName()));
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                activity.startActivity(i);
+            } catch (Exception e) {
+                Log.e(TAG, "openAutostartSettings failed", e);
+            }
+        });
+        return true;
+    }
+
+    /**
+     * Предложить сделать приложение лаунчером по умолчанию.
+     * Android 10+ — системный RoleManager, старые версии — настройки Home.
+     */
+    @JavascriptInterface
+    public boolean requestDefaultLauncher() {
+        if (activity == null) return false;
+        activity.runOnUiThread(() -> {
+            if (Build.VERSION.SDK_INT >= 29) {
+                try {
+                    RoleManager rm = (RoleManager) activity.getSystemService(Context.ROLE_SERVICE);
+                    if (rm != null && rm.isRoleAvailable(RoleManager.ROLE_HOME)) {
+                        if (rm.isRoleHeld(RoleManager.ROLE_HOME)) return;
+                        Intent i = rm.createRequestRoleIntent(RoleManager.ROLE_HOME);
+                        activity.startActivity(i);
+                        return;
+                    }
+                } catch (Exception e) {
+                    Log.w(TAG, "RoleManager ROLE_HOME unavailable: " + e.getMessage());
+                }
+            }
+            openHomeSettings();
+        });
+        return true;
+    }
+
+    @JavascriptInterface
+    public String getServerSettingsDeviceInfo() {
+        return buildDeviceStatus(context).toString();
+    }
+
+    // ---- статические хелперы для HTTP API /admin/settings/device ----
+
+    public static JSONObject getDeviceStatus() {
+        return buildDeviceStatus(sStaticContext);
+    }
+
+    public static JSONArray getStorageRoots() {
+        return buildStorageRoots(sStaticContext);
+    }
+
+    private static JSONObject buildDeviceStatus(Context ctx) {
+        JSONObject o = new JSONObject();
+        try {
+            o.put("platform", "android");
+            o.put("sdk", Build.VERSION.SDK_INT);
+            o.put("packageName", ctx == null ? "" : ctx.getPackageName());
+            o.put("allFilesAccess", hasAllFilesAccessContext(ctx));
+            o.put("ignoringBatteryOptimizations", isIgnoringBatteryOptimizationsContext(ctx));
+            o.put("defaultLauncher", isDefaultLauncherContext(ctx));
+            o.put("roots", buildStorageRoots(ctx));
+        } catch (Exception e) {
+            Log.w(TAG, "buildDeviceStatus: " + e.getMessage());
+        }
+        return o;
+    }
+
+    private static boolean hasAllFilesAccessContext(Context ctx) {
+        if (ctx == null) return false;
+        try {
+            if (Build.VERSION.SDK_INT >= 30) return Environment.isExternalStorageManager();
+            return ctx.checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE)
+                    == PackageManager.PERMISSION_GRANTED
+                && ctx.checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                    == PackageManager.PERMISSION_GRANTED;
+        } catch (Exception e) { return false; }
+    }
+
+    private static boolean isIgnoringBatteryOptimizationsContext(Context ctx) {
+        if (ctx == null) return false;
+        try {
+            PowerManager pm = (PowerManager) ctx.getSystemService(Context.POWER_SERVICE);
+            return pm != null && pm.isIgnoringBatteryOptimizations(ctx.getPackageName());
+        } catch (Exception e) { return false; }
+    }
+
+    private static boolean isDefaultLauncherContext(Context ctx) {
+        if (ctx == null) return false;
+        try {
+            PackageManager pm = ctx.getPackageManager();
+            Intent home = new Intent(Intent.ACTION_MAIN);
+            home.addCategory(Intent.CATEGORY_HOME);
+            ResolveInfo ri = pm.resolveActivity(home, PackageManager.MATCH_DEFAULT_ONLY);
+            return ri != null && ri.activityInfo != null
+                && ctx.getPackageName().equals(ri.activityInfo.packageName);
+        } catch (Exception e) { return false; }
+    }
+
+    private static JSONArray buildStorageRoots(Context ctx) {
+        JSONArray arr = new JSONArray();
+        if (ctx == null) return arr;
+        Set<String> seen = new HashSet<>();
+        try {
+            StorageManager sm = (StorageManager) ctx.getSystemService(Context.STORAGE_SERVICE);
+            if (sm != null) {
+                for (StorageVolume vol : sm.getStorageVolumes()) {
+                    File dir = null;
+                    if (Build.VERSION.SDK_INT >= 30) {
+                        try { dir = vol.getDirectory(); } catch (Exception ignored) {}
+                    }
+                    if (dir == null) {
+                        try {
+                            String uuid = vol.getUuid();
+                            if (uuid != null) dir = new File("/storage/" + uuid);
+                            else if (vol.isPrimary()) dir = Environment.getExternalStorageDirectory();
+                        } catch (Exception ignored) {}
+                    }
+                    addStorageRoot(arr, seen, dir, ctx, vol, false);
+                }
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "getStorageVolumes: " + e.getMessage());
+        }
+
+        // Резерв: стандартная память и всё, что реально лежит в /storage.
+        addStorageRoot(arr, seen, Environment.getExternalStorageDirectory(), ctx, null, false);
+        File storage = new File("/storage");
+        File[] entries = storage.listFiles();
+        if (entries != null) {
+            ArrayList<File> dirs = new ArrayList<>();
+            for (File f : entries) if (f.isDirectory()) dirs.add(f);
+            Collections.sort(dirs, (a, b) ->
+                    a.getName().compareToIgnoreCase(b.getName()));
+            for (File f : dirs) {
+                addStorageRoot(arr, seen, f, ctx, null, true);
+            }
+        }
+        return arr;
+    }
+
+    private static void addStorageRoot(JSONArray arr, Set<String> seen, File dir,
+                                       Context ctx, StorageVolume vol,
+                                       boolean fallbackRemovable) {
+        if (dir == null || !dir.exists() || !dir.isDirectory()) return;
+        String path = dir.getAbsolutePath();
+        if (!seen.add(path)) return;
+        try {
+            String name = "";
+            if (vol != null) {
+                try { name = vol.getDescription(ctx); } catch (Exception ignored) {}
+            }
+            if (name == null || name.trim().isEmpty()) name = dir.getName();
+            boolean removable = fallbackRemovable;
+            boolean primary = false;
+            String state = "";
+            if (vol != null) {
+                try { removable = vol.isRemovable(); } catch (Exception ignored) {}
+                try { primary = vol.isPrimary(); } catch (Exception ignored) {}
+                try { state = vol.getState(); } catch (Exception ignored) {}
+            }
+            JSONObject o = new JSONObject();
+            o.put("name", name);
+            o.put("path", path);
+            o.put("removable", removable);
+            o.put("primary", primary);
+            o.put("state", state == null ? "" : state);
+            arr.put(o);
+        } catch (Exception e) {
+            Log.w(TAG, "addStorageRoot: " + e.getMessage());
+        }
     }
 
     @JavascriptInterface

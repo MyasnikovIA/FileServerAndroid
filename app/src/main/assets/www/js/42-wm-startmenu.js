@@ -253,6 +253,7 @@ FAR.WM._renderStartMenu = function (query) {
     const filtered = apps.filter(function (a) {
         if (!a || !a.id) return false;
         if (HIDDEN_IN_START[a.id]) return false;
+        if (a.adminOnly && !(FAR.isAdmin && FAR.isAdmin())) return false;
         if (!q) return true;
         return (a.title || '').toLowerCase().includes(q)
             || (a.keywords || '').toLowerCase().includes(q);

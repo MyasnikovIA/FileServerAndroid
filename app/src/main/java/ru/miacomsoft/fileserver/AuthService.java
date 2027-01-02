@@ -200,6 +200,11 @@ public class AuthService {
         return shareVisible(s, sh) && sh.hasDelete();
     }
 
+    /** Администратор — только авторизованный пользователь с флагом admin. */
+    public boolean isAdmin(Session s) {
+        return s != null && !s.anonymous && s.user != null && s.user.admin;
+    }
+
     public Config.Share findPublicShare(String shareName) {
         Config.Share sh = config.findShare(shareName);
         if (sh == null) return null;

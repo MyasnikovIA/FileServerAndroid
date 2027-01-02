@@ -414,7 +414,10 @@
                     }
                 } catch (e) { /* ignore */ }
                 try {
-                    const ok = window.AndroidBridge.openHomeSettings();
+                    const bridge = window.AndroidBridge;
+                    const ok = (typeof bridge.requestDefaultLauncher === 'function')
+                        ? bridge.requestDefaultLauncher()
+                        : bridge.openHomeSettings();
                     if (!ok && window.FAR && typeof FAR.toast === 'function') {
                         FAR.toast('Не удалось открыть настройки', 'error');
                     }
@@ -473,11 +476,13 @@
             console.log('[AndroidPrograms] найдено приложений: '
                 + FAR.AndroidPrograms.apps.length);
             if (FAR.AndroidPrograms.apps.length > 0) registerApps();
+            // Системные настройки и смена лаунчера — только локально,
+            // из WebView приложения; удалённый браузер их не показывает.
+            registerSettingsApp();
+            registerDefaultLauncherApp();
         } else {
             initRemoteApps();                       // ← удалённый клиент
         }
-        registerSettingsApp();
-        registerDefaultLauncherApp();
     }
 
     function initRemoteApps() {

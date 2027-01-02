@@ -10,6 +10,7 @@ FAR.FsClient = function (baseUrl, opts) {
     this.pass  = opts.pass  || '';
     this.token = opts.token || '';
     this.type = 'filesystem';
+    this.admin = false;
     this.id = 'fsdb-' + this.baseUrl +
         (this.token ? ':token' : (this.user ? ':' + this.user : ''));
     this._eventSource = null;
@@ -207,6 +208,7 @@ FAR.FsClient.prototype.info = async function () {
     }
     if (!res.ok) throw new Error('HTTP ' + res.status);
     const info = await res.json();
+    this.admin = !!info.admin;
     return {
         db_name: info.type || 'filesystem',
         doc_count: 0,
@@ -214,6 +216,7 @@ FAR.FsClient.prototype.info = async function () {
         backend_adapter: 'FileServer',
         username: info.username,
         anonymous: info.anonymous,
+        admin: !!info.admin,
         console: !!info.console,
         shares: info.shares || [],
         userQuotaMb: info.userQuotaMb,

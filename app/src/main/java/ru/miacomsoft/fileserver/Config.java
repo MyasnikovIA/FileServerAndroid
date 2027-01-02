@@ -44,6 +44,7 @@ public class Config {
         public String password = "";
         public long quotaMb = -1;
         public boolean consoleEnabled = false;
+        public boolean admin = false;
         public boolean hasQuota() { return quotaMb >= 0; }
     }
 
@@ -165,6 +166,12 @@ public class Config {
                 user.password = u.optString("password", "");
                 user.quotaMb = u.optLong("quota", -1);
                 user.consoleEnabled = u.optBoolean("console", false);
+                // Обратная совместимость: старый config.json без поля admin —
+                // администратором считается учётная запись "admin".
+                user.admin = u.optBoolean("admin", user.name.equalsIgnoreCase("admin"));
+                if (!user.admin && "admin".equalsIgnoreCase(u.optString("role", ""))) {
+                    user.admin = true;
+                }
                 if (user.name.isEmpty()) continue;
                 cfg.users.put(user.name, user);
             }
@@ -275,6 +282,7 @@ public class Config {
             jo.put("password", u.password);
             jo.put("quota", u.quotaMb);
             jo.put("console", u.consoleEnabled);
+            jo.put("admin", u.admin);
             arrU.put(jo);
         }
         root.put("users", arrU);

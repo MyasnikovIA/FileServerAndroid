@@ -572,6 +572,15 @@ public class FileServerAndroid {
                 + " (was " + oldCfg.users.size() + ")");
     }
 
+    /**
+     * Немедленно применить config.json (например, после сохранения
+     * настроек через API) и погасить повторный watcher-перезапуск.
+     */
+    public synchronized void reloadConfigNow() {
+        reloadConfig();
+        noteInternalConfigSave();
+    }
+
     private void restartFileWatcher() {
         if (fileWatcher != null) {
             try { fileWatcher.stop(); } catch (Exception ignored) {}

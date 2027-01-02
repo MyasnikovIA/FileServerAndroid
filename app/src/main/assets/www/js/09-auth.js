@@ -6,6 +6,19 @@
 // входе рабочий стол восстановится в том же виде.
 // ============================================================
 
+/**
+ * Является ли текущий пользователь выбранной панели администратором.
+ * Флаг приходит из /api/info (FsClient.info) и хранится в db.admin.
+ */
+FAR.isAdmin = function (side) {
+    try {
+        const s = FAR.side && FAR.side[side || FAR.activePanel];
+        return !!(s && s.db && s.db.admin);
+    } catch (e) {
+        return false;
+    }
+};
+
 FAR.updateAuthUI = function () {
     const btn = document.getElementById('btnAuth');
     if (btn) {

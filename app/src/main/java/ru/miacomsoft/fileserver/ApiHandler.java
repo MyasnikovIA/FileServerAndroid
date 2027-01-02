@@ -63,6 +63,9 @@ public class ApiHandler implements HttpHandler {
                 case "/api/whoami":          handleWhoami(ex, method, session);          return;
                 case "/api/autostart":       handleAutostart(ex, method);                return;
                 case "/api/change-password": handleChangePassword(ex, method, session);  return;
+                case "/api/admin/settings":        handleAdminSettings(ex, method, session); return;
+                case "/api/admin/settings/fs":     handleAdminFs(ex, method, q, session);    return;
+                case "/api/admin/settings/device": handleAdminDevice(ex, method, session);   return;
                 case "/api/list":            handleList(ex, method, q, session);         return;
                 case "/api/stat":            handleStat(ex, method, q, session);         return;
                 // Алиас /api/stat без слова "stat" в URL-шаблоне:
@@ -186,6 +189,355 @@ public class ApiHandler implements HttpHandler {
         FileServer.sendJson(ex, 200, resp.toString());
     }
 
+    // ============================================================
+    // АДМИНИСТРАТОР: пользователи, shares, права Android
+    // ============================================================
+
+    private boolean requireAdmin(HttpExchange ex, AuthService.Session s) throws Exception {
+        if (s == null || s.anonymous || s.user == null || !s.user.admin) {
+            FileServer.sendError(ex, 403, "Доступно только администратору");
+            return false;
+        }
+        return true;
+    }
+
+    private JSONObject buildAdminSettingsJson(AuthService.Session s) throws Exception {
+        Config cfg = FileServer.config();
+        JSONObject resp = new JSONObject();
+        resp.put("currentUser", s.username == null ? JSONObject.NULL : s.username);
+
+        JSONArray users = new JSONArray();
+        for (Config.User u : cfg.users.values()) {
+            JSONObject jo = new JSONObject();
+            jo.put("name", u.name);
+            jo.put("admin", u.admin);
+            jo.put("quota", u.quotaMb);
+            jo.put("console", u.consoleEnabled);
+            jo.put("hasPassword", u.password != null && !u.password.isEmpty());
+            users.put(jo);
+        }
+        resp.put("users", users);
+
+        JSONArray shares = new JSONArray();
+        for (Config.Share sh : cfg.shares) {
+            JSONObject jo = new JSONObject();
+            jo.put("name", sh.name == null ? "" : sh.name);
+            jo.put("physical", sh.physical == null ? "" : sh.physical);
+            jo.put("type", sh.type == null ? "folder" : sh.type);
+            jo.put("access", new JSONArray(sh.access));
+            jo.put("anonymous", sh.anonymous);
+            jo.put("users", new JSONArray(sh.users));
+            jo.put("quota", sh.quotaMb);
+            jo.put("root", sh.isRoot());
+            jo.put("remote", sh.isRemote());
+            jo.put("remoteUrl", sh.remoteUrl == null ? "" : sh.remoteUrl);
+            jo.put("remoteUser", sh.remoteUser == null ? "" : sh.remoteUser);
+            jo.put("hasRemotePass", sh.remotePass != null && !sh.remotePass.isEmpty());
+            shares.put(jo);
+        }
+        resp.put("shares", shares);
+        return resp;
+    }
+
+    private void handleAdminSettings(HttpExchange ex, String method,
+                                     AuthService.Session s) throws Exception {
+        if (!requireAdmin(ex, s)) return;
+
+        if ("GET".equals(method)) {
+            FileServer.sendJson(ex, 200, buildAdminSettingsJson(s).toString());
+            return;
+        }
+        if (!"POST".equals(method)) {
+            FileServer.sendError(ex, 405, "Method not allowed");
+            return;
+        }
+
+        JSONObject req;
+        try {
+            req = new JSONObject(readBody(ex, 1024 * 1024));
+        } catch (Exception e) {
+            FileServer.sendError(ex, 400, "Некорректный JSON");
+            return;
+        }
+
+        JSONArray arrUsers = req.optJSONArray("users");
+        JSONArray arrShares = req.optJSONArray("shares");
+        if (arrUsers == null || arrShares == null) {
+            FileServer.sendError(ex, 400, "Нужны массивы users и shares");
+            return;
+        }
+
+        Config cfg = FileServer.config();
+        Map<String, Config.User> newUsers = new LinkedHashMap<>();
+
+        for (int i = 0; i < arrUsers.length(); i++) {
+            JSONObject ju = arrUsers.optJSONObject(i);
+            if (ju == null) continue;
+            String name = ju.optString("name", "").trim();
+            if (name.isEmpty()) {
+                FileServer.sendError(ex, 400, "Имя пользователя не может быть пустым");
+                return;
+            }
+            if (newUsers.containsKey(name)) {
+                FileServer.sendError(ex, 400, "Пользователь уже существует: " + name);
+                return;
+            }
+            Config.User old = cfg.users.get(name);
+            Config.User u = new Config.User();
+            u.name = name;
+            String newPass = ju.has("password") ? ju.optString("password", "") : "";
+            if (!newPass.isEmpty()) {
+                u.password = newPass;
+            } else if (old != null) {
+                u.password = old.password;
+            } else {
+                FileServer.sendError(ex, 400,
+                        "Для нового пользователя задайте пароль: " + name);
+                return;
+            }
+            u.admin = ju.has("admin")
+                    ? ju.optBoolean("admin", false)
+                    : (old != null ? old.admin : name.equalsIgnoreCase("admin"));
+            u.quotaMb = ju.has("quota")
+                    ? ju.optLong("quota", -1)
+                    : (old != null ? old.quotaMb : -1);
+            u.consoleEnabled = ju.has("console")
+                    ? ju.optBoolean("console", false)
+                    : (old != null ? old.consoleEnabled : false);
+            newUsers.put(name, u);
+        }
+
+        // Нельзя потерять последнего/текущего администратора.
+        Config.User current = s.username == null ? null : newUsers.get(s.username);
+        if (current == null || !current.admin) {
+            FileServer.sendError(ex, 400,
+                    "Текущий администратор должен остаться в списке с правами администратора");
+            return;
+        }
+        boolean hasAdmin = false;
+        for (Config.User u : newUsers.values()) if (u.admin) { hasAdmin = true; break; }
+        if (!hasAdmin) {
+            FileServer.sendError(ex, 400, "В системе должен остаться хотя бы один администратор");
+            return;
+        }
+
+        List<Config.Share> newShares = new ArrayList<>();
+        Set<String> shareNames = new HashSet<>();
+        for (int i = 0; i < arrShares.length(); i++) {
+            JSONObject js = arrShares.optJSONObject(i);
+            if (js == null) continue;
+            String name = js.optString("name", "").trim();
+            if (!shareNames.add(name)) {
+                FileServer.sendError(ex, 400, "Каталог уже существует: " +
+                        (name.isEmpty() ? "(корень)" : name));
+                return;
+            }
+
+            // При переименовании UI присылает originalName — по нему
+            // сохраняем пароль удалённого share и прочие скрытые поля.
+            String origName = js.optString("originalName", name);
+            Config.Share old = cfg.findShare(origName);
+            if (old == null) old = cfg.findShare(name);
+            for (Config.Share candidate : cfg.shares) {
+                if (candidate.name != null && candidate.name.equals(origName)) {
+                    old = candidate;
+                    break;
+                }
+            }
+
+            String physical = js.has("physical")
+                    ? js.optString("physical", "").trim()
+                    : (old != null ? old.physical : "");
+            String type = js.optString("type", old != null ? old.type : "folder")
+                    .trim().toLowerCase(Locale.ROOT);
+            if (type.isEmpty()) type = "folder";
+
+            String remoteUrl = js.has("remoteUrl") ? js.optString("remoteUrl", "")
+                    : (js.has("URL") ? js.optString("URL", "") : "");
+            if (remoteUrl.isEmpty() && old != null) remoteUrl = old.remoteUrl;
+            remoteUrl = remoteUrl.trim();
+            while (remoteUrl.endsWith("/")) remoteUrl = remoteUrl.substring(0, remoteUrl.length() - 1);
+
+            String remoteUser = js.has("remoteUser") ? js.optString("remoteUser", "")
+                    : (js.has("user_name") ? js.optString("user_name", "") : "");
+            if (remoteUser.isEmpty() && old != null) remoteUser = old.remoteUser;
+            remoteUser = remoteUser.trim();
+
+            String remotePass = js.has("remotePass") ? js.optString("remotePass", "")
+                    : (js.has("user_pass") ? js.optString("user_pass", "") : "");
+            if (!js.has("remotePass") && !js.has("user_pass") && old != null) {
+                remotePass = old.remotePass;
+            }
+
+            if (remoteUrl.isEmpty()) {
+                if (physical.isEmpty()) {
+                    FileServer.sendError(ex, 400,
+                            "Укажите каталог (physical) для share: " +
+                                    (name.isEmpty() ? "(корень)" : name));
+                    return;
+                }
+                if (!new java.io.File(physical).isAbsolute()) {
+                    FileServer.sendError(ex, 400, "Путь должен быть абсолютным: " + physical);
+                    return;
+                }
+            }
+
+            Config.Share sh = new Config.Share();
+            sh.name = name;
+            sh.physical = physical;
+            sh.type = type;
+            sh.remoteUrl = remoteUrl;
+            sh.remoteUser = remoteUser;
+            sh.remotePass = remotePass == null ? "" : remotePass;
+
+            Set<String> access = new LinkedHashSet<>();
+            JSONArray acc = js.optJSONArray("access");
+            if (acc != null) {
+                for (int k = 0; k < acc.length(); k++) {
+                    String a = String.valueOf(acc.optString(k, "")).toLowerCase(Locale.ROOT);
+                    if ("read".equals(a) || "write".equals(a) || "delete".equals(a)) {
+                        access.add(a);
+                    }
+                }
+            } else if (old != null) {
+                access.addAll(old.access);
+            }
+            if (access.isEmpty()) access.add("read");
+            sh.access = access;
+
+            sh.anonymous = js.has("anonymous")
+                    ? js.optBoolean("anonymous", false)
+                    : (old != null && old.anonymous);
+
+            Set<String> users = new LinkedHashSet<>();
+            JSONArray us = js.optJSONArray("users");
+            if (us != null) {
+                for (int k = 0; k < us.length(); k++) {
+                    String un = us.optString(k, "");
+                    if (!un.isEmpty() && newUsers.containsKey(un)) users.add(un);
+                }
+            } else if (old != null) {
+                users.addAll(old.users);
+            }
+            sh.users = users;
+            if (!sh.anonymous && sh.users.isEmpty()) {
+                FileServer.sendError(ex, 400,
+                        "Укажите пользователей каталога или включите анонимный доступ: " +
+                                (name.isEmpty() ? "(корень)" : name));
+                return;
+            }
+
+            sh.quotaMb = js.has("quota")
+                    ? js.optLong("quota", -1)
+                    : (old != null ? old.quotaMb : -1);
+            newShares.add(sh);
+        }
+
+        if (newShares.isEmpty()) {
+            FileServer.sendError(ex, 400, "Нужен хотя бы один каталог");
+            return;
+        }
+        boolean adminHasShare = false;
+        for (Config.Share sh : newShares) {
+            if (sh.anonymous || sh.users.contains(s.username)) {
+                adminHasShare = true;
+                break;
+            }
+        }
+        if (!adminHasShare) {
+            FileServer.sendError(ex, 400,
+                    "Оставьте администратору доступ хотя бы к одному каталогу");
+            return;
+        }
+
+        Map<String, Config.User> oldUsers = cfg.users;
+        List<Config.Share> oldShares = cfg.shares;
+        cfg.users = newUsers;
+        cfg.shares = newShares;
+        try {
+            cfg.save(FileServer.configPath());
+            FileServer.reloadConfigNow();
+        } catch (Exception e) {
+            cfg.users = oldUsers;
+            cfg.shares = oldShares;
+            throw e;
+        }
+
+        JSONObject ok = new JSONObject();
+        ok.put("ok", true);
+        ok.put("users", newUsers.size());
+        ok.put("shares", newShares.size());
+        FileServer.sendJson(ex, 200, ok.toString());
+    }
+
+    private void handleAdminDevice(HttpExchange ex, String method,
+                                   AuthService.Session s) throws Exception {
+        if (!requireAdmin(ex, s)) return;
+        if (!"GET".equals(method)) {
+            FileServer.sendError(ex, 405, "Method not allowed");
+            return;
+        }
+        JSONObject resp = AndroidBridge.getDeviceStatus();
+        FileServer.sendJson(ex, 200, resp.toString());
+    }
+
+    private void handleAdminFs(HttpExchange ex, String method,
+                               Map<String, String> q,
+                               AuthService.Session s) throws Exception {
+        if (!requireAdmin(ex, s)) return;
+        if (!"GET".equals(method)) {
+            FileServer.sendError(ex, 405, "Method not allowed");
+            return;
+        }
+        String path = q.getOrDefault("path", "").trim();
+        JSONObject resp = new JSONObject();
+        resp.put("roots", AndroidBridge.getStorageRoots());
+        if (path.isEmpty()) {
+            resp.put("path", "");
+            resp.put("parent", "");
+            resp.put("dirs", new JSONArray());
+            FileServer.sendJson(ex, 200, resp.toString());
+            return;
+        }
+
+        java.io.File dir = new java.io.File(path);
+        if (!dir.isAbsolute()) {
+            FileServer.sendError(ex, 400, "Путь должен быть абсолютным");
+            return;
+        }
+        if (!dir.exists() || !dir.isDirectory()) {
+            FileServer.sendError(ex, 404, "Каталог не найден: " + path);
+            return;
+        }
+        if (!dir.canRead()) {
+            FileServer.sendError(ex, 403, "Нет доступа к каталогу: " + path);
+            return;
+        }
+        java.io.File[] list = dir.listFiles();
+        if (list == null) {
+            FileServer.sendError(ex, 403, "Не удалось прочитать каталог: " + path);
+            return;
+        }
+        List<java.io.File> dirs = new ArrayList<>();
+        for (java.io.File f : list) {
+            if (f.isDirectory()) dirs.add(f);
+        }
+        Collections.sort(dirs, (a, b) ->
+                a.getName().compareToIgnoreCase(b.getName()));
+        JSONArray arr = new JSONArray();
+        for (java.io.File f : dirs) {
+            JSONObject d = new JSONObject();
+            d.put("name", f.getName());
+            d.put("path", f.getAbsolutePath());
+            arr.put(d);
+        }
+        java.io.File parent = dir.getParentFile();
+        resp.put("path", dir.getAbsolutePath());
+        resp.put("parent", parent != null ? parent.getAbsolutePath() : "");
+        resp.put("dirs", arr);
+        FileServer.sendJson(ex, 200, resp.toString());
+    }
+
     private boolean tryApiSharePath(HttpExchange ex, String path) throws Exception {
         if (!path.startsWith("/api/")) return false;
         String after = path.substring("/api/".length());
@@ -198,6 +550,7 @@ public class ApiHandler implements HttpHandler {
                 "logout".equals(shareName) || "info".equals(shareName) ||
                 "whoami".equals(shareName) || "autostart".equals(shareName) ||
                 "change-password".equals(shareName) ||
+                "admin".equals(shareName) ||
                 "list".equals(shareName) || "stat".equals(shareName) ||
                 "read".equals(shareName) || "write".equals(shareName) ||
                 "mkdir".equals(shareName) || "delete".equals(shareName) ||
@@ -289,6 +642,7 @@ public class ApiHandler implements HttpHandler {
         resp.put("ok", true);
         resp.put("token", t.value);
         resp.put("user", user);
+        resp.put("admin", u.admin);
         resp.put("issuedAt", t.issuedAt);
         resp.put("expiresAt", t.expiresAt);
         resp.put("ttlMs", TokenService.TTL_MS);
@@ -353,6 +707,7 @@ public class ApiHandler implements HttpHandler {
         JSONObject o = new JSONObject();
         o.put("anonymous", s.anonymous);
         o.put("username", s.username == null ? JSONObject.NULL : s.username);
+        o.put("admin", s.user != null && s.user.admin);
         if (s.user != null) {
             o.put("quotaMb", s.user.quotaMb);
             o.put("console", s.user.consoleEnabled);
@@ -373,6 +728,7 @@ public class ApiHandler implements HttpHandler {
         info.put("version", "1.7-android");
         info.put("anonymous", s.anonymous);
         info.put("username", s.username == null ? JSONObject.NULL : s.username);
+        info.put("admin", s.user != null && s.user.admin);
         info.put("console", false);
 
         long userQuotaMb = -1;

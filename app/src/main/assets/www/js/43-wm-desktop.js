@@ -48,7 +48,9 @@ FAR.WM._ensureConditionalAppOnDesktop = function (layout) {
 
     FAR.WM.DESKTOP_CONDITIONAL.forEach(function (def) {
         if (existingIds.has(def.id)) return;
-        if (!FAR.WM.getApp || !FAR.WM.getApp(def.id)) return;
+        const app = FAR.WM.getApp ? FAR.WM.getApp(def.id) : null;
+        if (!app) return;
+        if (app.adminOnly && !(FAR.isAdmin && FAR.isAdmin())) return;
         layout.push({ id: def.id, x: def.x, y: def.y });
         existingIds.add(def.id);
         changed = true;
@@ -90,6 +92,7 @@ FAR.WM._renderDesktopIcons = function () {
     layout.forEach(function (entry, idx) {
         const app = FAR.WM.getApp ? FAR.WM.getApp(entry.id) : null;
         if (!app) return;
+        if (app.adminOnly && !(FAR.isAdmin && FAR.isAdmin())) return;
 
         const el = document.createElement('div');
         el.className = 'wm-desktop-icon';

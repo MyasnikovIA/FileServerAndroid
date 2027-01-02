@@ -59,6 +59,7 @@ HTTP/HTTPS файловый сервер, работающий **прямо на
   перезапуска сервиса.
 - Автообнаружение USB/SD-накопителей: при подключении создаётся/перемонтируется
   share автоматически.
+- Автозапуск сервера после перезагрузки устройства (`BootReceiver`).
 
 ### Файлы
 
@@ -75,6 +76,8 @@ HTTP/HTTPS файловый сервер, работающий **прямо на
 ### Аутентификация
 
 - Логин/пароль (`users` в `config.json`).
+- Флаг `"admin": true` даёт доступ к настройкам сервера. В старом конфиге без
+  этого поля администратором считается пользователь `admin`.
 - Выдача токенов (`TokenService`) на 24 часа, URL-safe Base64.
 - Способы передачи токена (в порядке проверки):
 
@@ -101,6 +104,13 @@ HTTP/HTTPS файловый сервер, работающий **прямо на
 - **WM (оконный менеджер)** — единственный режим работы: виртуальный рабочий
   стол с окнами, перетаскиванием, изменением размера, максимизацией,
   контекстными меню и горячими клавишами.
+- **Настройки сервера** (только для администратора): пользователи и пароли,
+  доли (shares), список пользователей доли, права чтения/записи/удаления,
+  выбор физических каталогов. Конфигурация применяется на лету, без
+  перезапуска сервера; доступно как локально, так и из удалённого браузера.
+- **Локальные действия Android** (только внутри приложения-лаунчера на
+  устройстве): запрос доступа ко всем файлам, настройка автозапуска,
+  установка приложения лаунчером по умолчанию.
 - Встроенные просмотрщики:
   - видео/аудио (HTML5 `<video>` / `<audio>`);
   - изображения;
@@ -235,7 +245,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
   "web": "/sdcard/FileServerAndroid/www",
 
   "users": [
-    { "name": "admin", "password": "admin", "quota": -1, "console": false },
+    { "name": "admin", "password": "admin", "quota": -1, "console": false, "admin": true },
     { "name": "guest", "password": "",      "quota": 100 }
   ],
 
@@ -330,8 +340,8 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 | Метод | Путь | Описание |
 |---|---|---|
-| `GET` | `/api/info` | `{type, version, anonymous, username, userQuotaMb, userUsedBytes, shares[]}` |
-| `GET` | `/api/whoami` | `{anonymous, username, quotaMb, console}` |
+| `GET` | `/api/info` | `{type, version, anonymous, username, admin, userQuotaMb, userUsedBytes, shares[]}` |
+| `GET` | `/api/whoami` | `{anonymous, username, admin, quotaMb, console}` |
 
 ### Файловые операции
 
@@ -358,6 +368,18 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 |---|---|---|
 | `GET`  | `/api/autostart` | `{androidApps, jsScripts, wmApps}` |
 | `POST` | `/api/autostart` | Полная замена конфига (те же три массива). Требует аутентификации. Сохраняет `config.json`, подавляет hot-reload на 3 с, рассылает SSE `autostart-changed`. |
+
+### Настройки сервера (только администратор)
+
+Доступно только пользователю с флагом `admin` (для учётной записи `admin`
+он включается автоматически, если поле отсутствует в старом `config.json`).
+
+| Метод | Путь | Описание |
+|---|---|---|
+| `GET` | `/api/admin/settings` | `{users:[{name,admin,quota,console,hasPassword}], shares:[...]}` |
+| `POST` | `/api/admin/settings` | Сохранить `users` и `shares`; пароль существующего пользователя можно не передавать. Конфигурация сразу перечитывается (`reloadConfigNow`), без перезапуска сервера. |
+| `GET` | `/api/admin/settings/device` | Состояние Android (только чтение): доступ ко всем файлам, автозапуск/battery optimization, лаунчер по умолчанию, корни накопителей. Сами запросы прав выполняются только локально через `AndroidBridge`. |
+| `GET` | `/api/admin/settings/fs?path=/storage/...` | Список подкаталогов для выбора каталога доли; без `path` возвращает корни накопителей. |
 
 ### Server-copy
 
@@ -425,6 +447,10 @@ Access-Control-Max-Age: 86400
 | `openExternalUrl(url): boolean` | Открыть во внешнем браузере. |
 | `openSettings(): boolean` | Системные настройки. |
 | `openHomeSettings(): boolean` | Настройки лаунчера (`ACTION_HOME_SETTINGS` → `ACTION_MANAGE_DEFAULT_APPS_SETTINGS` → `ACTION_SETTINGS`). |
+| `requestFileAccess(): boolean` | Запрос доступа ко всем файлам (`MANAGE_EXTERNAL_STORAGE`) на устройстве. |
+| `openAutostartSettings(): boolean` | Настройки автозапуска / battery optimization (включая фирменные экраны производителей). |
+| `requestDefaultLauncher(): boolean` | Системный запрос роли лаунчера по умолчанию (`RoleManager.ROLE_HOME`, старые Android — экран Home). |
+| `getServerSettingsDeviceInfo(): string` | JSON со статусом прав Android и списком накопителей. |
 | `isDefaultLauncher(): boolean` | Является ли это приложение домашним экраном. |
 | `loginRemoteAndSetCookie(url, user, pass): string` | Логин на удалённом FileServer + сохранение `filebd_token` в `CookieManager`. Возвращает JSON `{ok, scheme, port, url, token, tried[]}`. Игнорирует проверку SSL-сертификата. |
 
