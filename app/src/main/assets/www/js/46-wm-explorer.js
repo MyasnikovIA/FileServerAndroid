@@ -407,6 +407,7 @@ FAR.WM._cleanupExplorerPanel = function (win) {
 FAR.WM._explorerNavigate = async function (win, side, targetPath) {
     const ctx = FAR.side[side];
     if (!ctx) return;
+    const oldPath = ctx.path;
     const norm = FAR.normPath(targetPath);
     ctx.path = '/' + norm;
     ctx.selectedIdx.clear();
@@ -415,6 +416,9 @@ FAR.WM._explorerNavigate = async function (win, side, targetPath) {
     ctx._loadedDir = null;
     FAR.activePanel = side;
     await FAR.renderPanel(side);
+    if (typeof FAR._focusChildAfterParentNav === 'function') {
+        FAR._focusChildAfterParentNav(side, oldPath);
+    }
 };
 
 // ============================================================

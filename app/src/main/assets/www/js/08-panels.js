@@ -220,11 +220,49 @@ FAR.setActivePanel = function (side) {
     FAR.saveUiState();
 };
 
-FAR.goToParent = function (side) {
+// ============================================================
+// Возврат в родительский каталог: курсор должен остаться на
+// каталоге, из которого мы вышли.
+// ============================================================
+
+FAR._childPathForParentNav = function (oldPath, newPath) {
+    const oldNorm = FAR.normPath(oldPath);
+    const newNorm = FAR.normPath(newPath);
+    if (!oldNorm || oldNorm === newNorm) return '';
+    if (!newNorm) return oldNorm.split('/')[0];
+    if (oldNorm.indexOf(newNorm + '/') !== 0) return '';
+    const rest = oldNorm.substring(newNorm.length + 1);
+    return newNorm + '/' + rest.split('/')[0];
+};
+
+FAR._focusChildAfterParentNav = function (side, oldPath) {
+    const ctx = FAR.side[side];
+    if (!ctx) return false;
+    const child = FAR._childPathForParentNav(oldPath, ctx.path);
+    if (!child) return false;
+    const want = FAR.normPath(child);
+    const files = ctx.files || [];
+    const idx = files.findIndex(function (it) {
+        return FAR.normPath(it.path) === want;
+    });
+    if (idx < 0) return false;
+    ctx.cursor = idx;
+    ctx.anchor = idx;
+    ctx.selectedIdx.clear();
+    ctx.selectedIdx.add(idx);
+    FAR.renderPanel(side, { skipLoad: true });
+    if (typeof FAR.scrollCursorIntoView === 'function') {
+        try { FAR.scrollCursorIntoView(side); } catch (e) {}
+    }
+    return true;
+};
+
+FAR.goToParent = async function (side) {
     const ctx = FAR.side[side];
     if (!ctx) return;
     const cur = FAR.normPath(ctx.path);
     if (!cur) return;
+    const oldPath = ctx.path;
     const parts = cur.split('/').filter(Boolean);
     parts.pop();
     const newPath = parts.length ? '/' + parts.join('/') : '/';
@@ -233,13 +271,15 @@ FAR.goToParent = function (side) {
     ctx.anchor = -1;
     ctx.cursor = -1;
     ctx._loadedDir = null;
-    FAR.renderPanel(side);
+    await FAR.renderPanel(side);
+    FAR._focusChildAfterParentNav(side, oldPath);
     FAR.saveUiState();
 };
 
-FAR.navigatePanel = function (side, action) {
+FAR.navigatePanel = async function (side, action) {
     const ctx = FAR.side[side];
     if (!ctx) return;
+    const oldPath = ctx.path;
     let path = ctx.path;
     if (action === '..') {
         const cur = FAR.normPath(path);
@@ -255,7 +295,8 @@ FAR.navigatePanel = function (side, action) {
     ctx.anchor = -1;
     ctx.cursor = -1;
     ctx._loadedDir = null;
-    FAR.renderPanel(side);
+    await FAR.renderPanel(side);
+    FAR._focusChildAfterParentNav(side, oldPath);
     FAR.saveUiState();
 };
 
